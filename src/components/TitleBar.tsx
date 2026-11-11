@@ -46,15 +46,25 @@ export function TitleBar() {
     // A tab being dragged moves the strip's content around; the overflow
     // state holds still until it's dropped.
     const dragging = () => el.querySelector(".tab.dragging") !== null;
+    // The tabs' laid-out width. Not scrollWidth: tabs sliding into place after
+    // a drag are moved with transforms, which widen it for a moment and would
+    // leave the arrows on screen once the slide is over.
+    const contentWidth = () => {
+      const cs = getComputedStyle(el);
+      const tabs = [...el.querySelectorAll<HTMLElement>(":scope > .tab")];
+      const gaps = (parseFloat(cs.columnGap) || 0) * Math.max(0, tabs.length - 1);
+      return tabs.reduce((n, t) => n + t.offsetWidth, 0) + gaps + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    };
     const measure = () => {
       if (dragging()) return;
       // The arrows' own room counts as room: tabs that would fit without them
       // don't overflow (otherwise the arrows would keep themselves on screen).
       const arrows = [...(el.parentElement?.querySelectorAll<HTMLElement>(".tab-scroll") ?? [])];
       const room = el.clientWidth + arrows.reduce((n, a) => n + a.offsetWidth + 4, 0);
-      const fits = el.scrollWidth <= room + 1;
+      const width = contentWidth();
+      const fits = width <= room + 1;
       const left = !fits && el.scrollLeft > 1;
-      const right = !fits && el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      const right = !fits && el.scrollLeft + el.clientWidth < width - 1;
       setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
     };
     const onWheel = (e: WheelEvent) => {
@@ -76,11 +86,14 @@ export function TitleBar() {
     for (const c of el.children) ro.observe(c);
     el.addEventListener("scroll", measure, { passive: true });
     el.addEventListener("wheel", onWheel, { passive: false });
+    // A drop ends with the tabs sliding home: check again once they're there.
+    el.addEventListener("transitionend", measure);
     measure();
     return () => {
       ro.disconnect();
       mo.disconnect();
       el.removeEventListener("scroll", measure);
+      el.removeEventListener("transitionend", measure);
       el.removeEventListener("wheel", onWheel);
     };
   }, []);
