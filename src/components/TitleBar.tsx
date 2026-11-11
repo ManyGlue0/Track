@@ -232,7 +232,8 @@ function ArchiveButton() {
         title={archived.length ? `Archived screens (${archived.length})` : "Archived screens"}
         onClick={() => setMenu(menu ? null : anchorFrom(btn.current!, true))}
       >
-        <Archive size={15} />
+        {/* 16 px: whole-pixel centered in the 30x28 inside the border. */}
+        <Archive size={16} />
       </button>
       <Popover anchor={menu} onClose={() => setMenu(null)} width={290}>
         <div className="menu archive-menu">
