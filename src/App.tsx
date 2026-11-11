@@ -1,4 +1,4 @@
-import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { DndContext, PointerSensor, closestCenter, pointerWithin, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type Modifier } from "@dnd-kit/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, motion } from "framer-motion";
@@ -9,7 +9,7 @@ import { api, on, type AgentSession, type Attention, type TermInfo } from "./lib
 import { pageSpring } from "./lib/motion";
 import { accelerator, bindings } from "./lib/shortcuts";
 import { DEFAULT_SOUND, playSound } from "./lib/sounds";
-import { handleEscape, useDark, useStore } from "./lib/store";
+import { archiveWithUndo, handleEscape, useDark, useStore } from "./lib/store";
 import * as terms from "./lib/terms";
 import { FolderPicker } from "./components/FolderPicker";
 import { Grid } from "./components/Grid";
@@ -17,6 +17,24 @@ import { ScreenSheet } from "./components/ScreenSheet";
 import { Settings } from "./components/Settings";
 import { TitleBar } from "./components/TitleBar";
 import { Toasts } from "./components/ui";
+
+/** The archive button counts as the target only while the pointer is on it
+ *  (the dragged tab itself stays inside the strip); otherwise the nearest tab. */
+const tabCollision: CollisionDetection = (args) => {
+  const archive = pointerWithin(args).find((c) => c.id === "archive");
+  if (archive) return [archive];
+  return closestCenter({ ...args, droppableContainers: args.droppableContainers.filter((c) => c.id !== "archive") });
+};
+
+/** A dragged tab slides along the strip and stays inside its visible part.
+ *  Past the edge it would widen the strip, which then counts as overflowing:
+ *  the scroll arrows would pop in, shift the tabs and pop out again. */
+const keepTabInStrip: Modifier = ({ active, transform, draggingNodeRect, containerNodeRect }) => {
+  if (!String(active?.id ?? "").startsWith("tab:") || !draggingNodeRect || !containerNodeRect) return transform;
+  const min = containerNodeRect.left - draggingNodeRect.left;
+  const max = containerNodeRect.right - draggingNodeRect.right;
+  return { ...transform, y: 0, x: Math.min(max, Math.max(min, transform.x)) };
+};
 
 export default function App() {
   const loaded = useStore((s) => s.loaded);
@@ -200,10 +218,15 @@ export default function App() {
   // ---- drag & drop: tabs among tabs (terminals are carried by drag.ts) ----
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const onDragEnd = ({ active, over }: DragEndEvent) => {
+    useStore.setState({ tabDragging: false });
     if (!over) return;
     const a = String(active.id);
     const o = String(over.id);
     const st = useStore.getState();
+    if (a.startsWith("tab:") && o === "archive") {
+      archiveWithUndo(a.slice(4));
+      return;
+    }
     if (a.startsWith("tab:") && o.startsWith("tab:") && a !== o) {
       const from = st.ws.screens.findIndex((s) => `tab:${s.id}` === a);
       const to = st.ws.screens.findIndex((s) => `tab:${s.id}` === o);
@@ -214,7 +237,14 @@ export default function App() {
   if (!loaded) return <div className="boot" />;
 
   return (
-    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+    <DndContext
+      sensors={sensors}
+      collisionDetection={tabCollision}
+      modifiers={[keepTabInStrip]}
+      onDragStart={({ active }) => useStore.setState({ tabDragging: String(active.id).startsWith("tab:") })}
+      onDragCancel={() => useStore.setState({ tabDragging: false })}
+      onDragEnd={onDragEnd}
+    >
       <div className="app">
         <TitleBar />
         <main className="stage">

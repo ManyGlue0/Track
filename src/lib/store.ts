@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { create } from "zustand";
-import { api, type AgentSession, type DeepPartial, type Settings, type ShellInfo, type TermInfo } from "./api";
+import { api, isAgentTool, type AgentSession, type DeepPartial, type Settings, type ShellInfo, type TermInfo } from "./api";
 import { MAX_TERMINALS } from "./layout";
 import { isColorKey, type ColorKey } from "./palette";
 import type { TermDrag } from "./drag";
@@ -39,11 +39,21 @@ export interface TermMeta {
   admin?: boolean;
 }
 
+/** A screen put away for later: its tab is gone and its shells ended, but it
+ *  comes back as it was (terminals in their folders, chats resumed). */
+export interface ArchivedScreen {
+  screen: Screen;
+  /** Its terminals, in grid order, as they were when archived. */
+  terms: TermMeta[];
+  archivedAt: number;
+}
+
 export interface Workspace {
   version: 1;
   screens: Screen[];
   activeScreen: string;
   terms: Record<string, TermMeta>;
+  archived: ArchivedScreen[];
 }
 
 /** What a running terminal is up to (not persisted). */
@@ -83,7 +93,39 @@ function defaultWorkspace(): Workspace {
   const screen = freshScreen("Main");
   const t: TermMeta = { id: uid("t"), name: "", color: null, shell: "", cwd: "", fontSize: null, resume: null };
   screen.terminals.push(t.id);
-  return { version: 1, screens: [screen], activeScreen: screen.id, terms: { [t.id]: t } };
+  return { version: 1, screens: [screen], activeScreen: screen.id, terms: { [t.id]: t }, archived: [] };
+}
+
+function sanitizeTerm(id: string, t: Partial<TermMeta>): TermMeta {
+  return {
+    id,
+    name: typeof t.name === "string" ? t.name : "",
+    color: isColorKey(t.color) ? t.color : null,
+    shell: typeof t.shell === "string" ? t.shell : "",
+    cwd: typeof t.cwd === "string" ? t.cwd : "",
+    fontSize: typeof t.fontSize === "number" ? Math.max(8, Math.min(32, t.fontSize)) : null,
+    resume:
+      t.resume && typeof t.resume === "object" && typeof t.resume.id === "string" && isAgentTool(t.resume.tool)
+        ? { tool: t.resume.tool, id: t.resume.id }
+        : null,
+    ...(t.admin === true ? { admin: true } : {}),
+  };
+}
+
+/** A screen from disk, keeping only terminals `has` knows and none twice. */
+function sanitizeScreen(s: Partial<Screen> & { id: string }, has: (t: string) => boolean, seen: Set<string>): Screen {
+  return {
+    id: s.id,
+    name: typeof s.name === "string" && s.name.trim() ? s.name : "Screen",
+    color: isColorKey(s.color) ? s.color : null,
+    sound: typeof s.sound === "string" ? s.sound : DEFAULT_SOUND,
+    volume: typeof s.volume === "number" ? Math.max(0, Math.min(1, s.volume)) : 0.8,
+    cwd: typeof s.cwd === "string" && s.cwd ? s.cwd : null,
+    command: typeof s.command === "string" && s.command.trim() ? s.command : null,
+    terminals: (Array.isArray(s.terminals) ? s.terminals : [])
+      .filter((t) => typeof t === "string" && has(t) && !seen.has(t) && seen.add(t))
+      .slice(0, MAX_TERMINALS),
+  };
 }
 
 /** Loads whatever is on disk defensively: a bad field never loses the rest. */
@@ -92,40 +134,29 @@ function sanitize(raw: unknown): Workspace | null {
   const r = raw as Partial<Workspace>;
   const terms: Record<string, TermMeta> = {};
   for (const [id, t] of Object.entries(r.terms ?? {})) {
-    if (!t || typeof t !== "object") continue;
-    terms[id] = {
-      id,
-      name: typeof t.name === "string" ? t.name : "",
-      color: isColorKey(t.color) ? t.color : null,
-      shell: typeof t.shell === "string" ? t.shell : "",
-      cwd: typeof t.cwd === "string" ? t.cwd : "",
-      fontSize: typeof t.fontSize === "number" ? Math.max(8, Math.min(32, t.fontSize)) : null,
-      resume:
-        t.resume && typeof t.resume === "object" && typeof t.resume.id === "string" && (t.resume.tool === "claude" || t.resume.tool === "codex")
-          ? { tool: t.resume.tool, id: t.resume.id }
-          : null,
-      ...(t.admin === true ? { admin: true } : {}),
-    };
+    if (t && typeof t === "object") terms[id] = sanitizeTerm(id, t);
   }
   const seen = new Set<string>();
   const screens: Screen[] = (Array.isArray(r.screens) ? r.screens : [])
     .filter((s) => s && typeof s.id === "string")
-    .map((s) => ({
-      id: s.id,
-      name: typeof s.name === "string" && s.name.trim() ? s.name : "Screen",
-      color: isColorKey(s.color) ? s.color : null,
-      sound: typeof s.sound === "string" ? s.sound : DEFAULT_SOUND,
-      volume: typeof s.volume === "number" ? Math.max(0, Math.min(1, s.volume)) : 0.8,
-      cwd: typeof s.cwd === "string" && s.cwd ? s.cwd : null,
-      command: typeof s.command === "string" && s.command.trim() ? s.command : null,
-      terminals: (Array.isArray(s.terminals) ? s.terminals : [])
-        .filter((t) => terms[t] && !seen.has(t) && seen.add(t))
-        .slice(0, MAX_TERMINALS),
-    }));
+    .map((s) => sanitizeScreen(s, (t) => !!terms[t], seen));
   if (!screens.length) return null;
   for (const id of Object.keys(terms)) if (!seen.has(id)) delete terms[id];
   const active = screens.some((s) => s.id === r.activeScreen) ? r.activeScreen! : screens[0].id;
-  return { version: 1, screens, activeScreen: active, terms };
+  const archived: ArchivedScreen[] = (Array.isArray(r.archived) ? r.archived : [])
+    .filter((a) => a && a.screen && typeof a.screen.id === "string" && !screens.some((s) => s.id === a.screen.id))
+    .map((a) => {
+      const metas = (Array.isArray(a.terms) ? a.terms : [])
+        .filter((t) => t && typeof t.id === "string" && !terms[t.id])
+        .map((t) => sanitizeTerm(t.id, t));
+      const screen = sanitizeScreen(a.screen, (t) => metas.some((m) => m.id === t), seen);
+      return {
+        screen,
+        terms: screen.terminals.map((t) => metas.find((m) => m.id === t)!),
+        archivedAt: typeof a.archivedAt === "number" ? a.archivedAt : Date.now(),
+      };
+    });
+  return { version: 1, screens, activeScreen: active, terms, archived };
 }
 
 // ---- the store --------------------------------------------------------------------------
@@ -149,6 +180,8 @@ interface Store {
   maximized: boolean;
   /** A terminal being carried to a new place (see drag.ts). */
   drag: TermDrag | null;
+  /** A screen tab is being dragged (the archive button lights up as a target). */
+  tabDragging: boolean;
   /** A terminal asking "End node?" in its header before closing. */
   closing: { id: string; what: string } | null;
   /** The terminal under files being dragged in from Explorer. */
@@ -165,6 +198,10 @@ interface Store {
   addScreen: (patch?: Partial<Screen>, withTerminal?: boolean) => string;
   updateScreen: (id: string, patch: Partial<Screen>) => void;
   closeScreen: (id: string) => void;
+  /** Puts a screen away: its shells end, it waits in the archive. */
+  archiveScreen: (id: string) => void;
+  /** Brings an archived screen back as the last tab and goes to it. */
+  restoreScreen: (id: string) => void;
   reorderScreens: (from: number, to: number) => void;
 
   addTerminal: (opts?: { screenId?: string; shell?: string; cwd?: string | null; color?: TermMeta["color"]; after?: string; admin?: boolean }) => string | null;
@@ -208,6 +245,7 @@ export const useStore = create<Store>((set, get) => ({
   windowActive: document.hasFocus(),
   maximized: false,
   drag: null,
+  tabDragging: false,
   closing: null,
   fileOver: null,
 
@@ -278,27 +316,21 @@ export const useStore = create<Store>((set, get) => ({
     const { ws } = get();
     set({ ws: { ...ws, screens: ws.screens.map((s) => (s.id === id ? { ...s, ...patch } : s)) } });
   },
-  closeScreen: (id) => {
+  closeScreen: (id) => removeScreen(id, false),
+  archiveScreen: (id) => removeScreen(id, true),
+  restoreScreen: (id) => {
     const { ws } = get();
-    const idx = ws.screens.findIndex((s) => s.id === id);
-    if (idx < 0) return;
-    for (const t of ws.screens[idx].terminals) endTerminal(t);
+    const entry = ws.archived.find((a) => a.screen.id === id);
+    if (!entry) return;
     const terms = { ...ws.terms };
-    for (const t of ws.screens[idx].terminals) delete terms[t];
-    let screens = ws.screens.filter((s) => s.id !== id);
-    let active = ws.activeScreen;
-    if (!screens.length) {
-      const fresh = defaultWorkspace();
-      screens = fresh.screens;
-      Object.assign(terms, fresh.terms);
-      active = screens[0].id;
-    } else if (active === id) {
-      active = screens[Math.min(idx, screens.length - 1)].id;
-    }
-    const runtime = { ...get().runtime };
-    for (const t of ws.screens[idx].terminals) delete runtime[t];
-    set({ ws: { ...ws, screens, activeScreen: active, terms }, runtime, popped: null });
+    for (const t of entry.terms) terms[t.id] = t;
+    set({
+      ws: { ...ws, screens: [...ws.screens, entry.screen], activeScreen: id, terms, archived: ws.archived.filter((a) => a !== entry) },
+      popped: null,
+      focused: entry.screen.terminals[0] ?? null,
+    });
   },
+
   reorderScreens: (from, to) => {
     const { ws } = get();
     const screens = [...ws.screens];
@@ -468,6 +500,43 @@ export const useStore = create<Store>((set, get) => ({
 // import graph (and its init order).
 let terms: typeof import("./terms") | null = null;
 import("./terms").then((m) => (terms = m));
+
+/** Closes a screen (its terminals are forgotten) or archives it (they're kept
+ *  as they are now, chats included, for when it comes back). */
+/** Archives a screen and offers to take it back for a few seconds. */
+export function archiveWithUndo(id: string) {
+  const name = useStore.getState().ws.screens.find((s) => s.id === id)?.name;
+  if (!name) return;
+  useStore.getState().archiveScreen(id);
+  useStore.getState().toast(`Archived ${name}`, { label: "Undo", run: () => useStore.getState().restoreScreen(id) });
+}
+
+function removeScreen(id: string, archive: boolean) {
+  const { ws } = useStore.getState();
+  const idx = ws.screens.findIndex((s) => s.id === id);
+  if (idx < 0) return;
+  const screen = ws.screens[idx];
+  // Snapshot before the shells end: ending them may clear what they ran.
+  const archived = archive
+  ? [{ screen, terms: screen.terminals.map((t) => ws.terms[t]).filter(Boolean), archivedAt: Date.now() }, ...ws.archived]
+  : ws.archived;
+  for (const t of screen.terminals) endTerminal(t);
+  const terms = { ...ws.terms };
+  for (const t of ws.screens[idx].terminals) delete terms[t];
+  let screens = ws.screens.filter((s) => s.id !== id);
+  let active = ws.activeScreen;
+  if (!screens.length) {
+    const fresh = defaultWorkspace();
+    screens = fresh.screens;
+    Object.assign(terms, fresh.terms);
+    active = screens[0].id;
+  } else if (active === id) {
+    active = screens[Math.min(idx, screens.length - 1)].id;
+  }
+  const runtime = { ...useStore.getState().runtime };
+  for (const t of ws.screens[idx].terminals) delete runtime[t];
+  useStore.setState({ ws: { ...ws, screens, activeScreen: active, terms, archived }, runtime, popped: null });
+}
 
 function endTerminal(id: string) {
   void api.ptyKill(id);

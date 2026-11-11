@@ -1,7 +1,9 @@
+import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  Archive,
   BellRing,
   ChevronDown,
   ChevronLeft,
@@ -26,7 +28,7 @@ import { MAX_TERMINALS } from "../lib/layout";
 import { spring } from "../lib/motion";
 import { colorVars } from "../lib/palette";
 import { shortcutFor } from "../lib/shortcuts";
-import { useDark, useEscape, useStore, type Screen } from "../lib/store";
+import { archiveWithUndo, shortPath, useDark, useEscape, useStore, type ArchivedScreen, type Screen } from "../lib/store";
 import { ColorSwatches, IconButton, MenuItem, MenuLabel, MenuSeparator, Popover, anchorFrom, type Anchor } from "./ui";
 
 export function TitleBar() {
@@ -41,7 +43,11 @@ export function TitleBar() {
   // Faded edges say there's more; the list next to "+" reaches every screen.
   useLayoutEffect(() => {
     const el = strip.current!;
+    // A tab being dragged moves the strip's content around; the overflow
+    // state holds still until it's dropped.
+    const dragging = () => el.querySelector(".tab.dragging") !== null;
     const measure = () => {
+      if (dragging()) return;
       // The arrows' own room counts as room: tabs that would fit without them
       // don't overflow (otherwise the arrows would keep themselves on screen).
       const arrows = [...(el.parentElement?.querySelectorAll<HTMLElement>(".tab-scroll") ?? [])];
@@ -57,6 +63,7 @@ export function TitleBar() {
       el.scrollLeft += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
     };
     const ro = new ResizeObserver(() => {
+      if (dragging()) return;
       reveal(el, useStore.getState().ws.activeScreen, "instant");
       measure();
     });
@@ -112,6 +119,7 @@ export function TitleBar() {
         </button>
       )}
       <ScreensButton newLabel={`New screen (${shortcutFor("newScreen", overrides)} for a quick one)`} />
+      <ArchiveButton />
       <div className="titlebar-fill" data-tauri-drag-region />
       <NewTerminalButton />
       <IconButton label={`Settings (${shortcutFor("settings", overrides)})`} onClick={() => useStore.setState({ settingsOpen: true })}>
@@ -201,6 +209,88 @@ function ScreensButton({ newLabel }: { newLabel: string }) {
       </Popover>
     </div>
   );
+}
+
+/** Screens put away for later. Drop a tab here (or "Archive screen" in its
+ *  menu) to archive it; pick one from the list to bring it back. */
+function ArchiveButton() {
+  const [menu, setMenu] = useState<Anchor | null>(null);
+  const archived = useStore((s) => s.ws.archived);
+  const draggingTab = useStore((s) => s.tabDragging);
+  const { setNodeRef, isOver } = useDroppable({ id: "archive" });
+  const btn = useRef<HTMLButtonElement | null>(null);
+  const dark = useDark();
+  return (
+    <>
+      <button
+        ref={(el) => {
+          setNodeRef(el);
+          btn.current = el;
+        }}
+        className={["archive-btn", menu && "open", draggingTab && "drop-ready", isOver && "drop-over"].filter(Boolean).join(" ")}
+        aria-label="Archived screens"
+        title={archived.length ? `Archived screens (${archived.length})` : "Archived screens"}
+        onClick={() => setMenu(menu ? null : anchorFrom(btn.current!, true))}
+      >
+        <Archive size={15} />
+      </button>
+      <Popover anchor={menu} onClose={() => setMenu(null)} width={290}>
+        <div className="menu archive-menu">
+          <MenuLabel>Archived screens</MenuLabel>
+          {archived.length === 0 ? (
+            <div className="archive-empty">Nothing here yet. Right-click a tab → Archive screen, or drag a tab onto this button.</div>
+          ) : (
+            archived.map((a) => (
+              <ArchivedRow
+                key={a.screen.id}
+                entry={a}
+                dark={dark}
+                onRestore={() => {
+                  setMenu(null);
+                  useStore.getState().restoreScreen(a.screen.id);
+                }}
+              />
+            ))
+          )}
+        </div>
+      </Popover>
+    </>
+  );
+}
+
+function ArchivedRow({ entry, dark, onRestore }: { entry: ArchivedScreen; dark: boolean; onRestore: () => void }) {
+  const { screen, terms } = entry;
+  const folder = screen.cwd ?? terms[0]?.cwd ?? "";
+  const count = terms.length === 1 ? "1 terminal" : `${terms.length} terminals`;
+  return (
+    <button className="menu-item archive-row" title="Bring it back" onClick={onRestore}>
+      <span className="menu-icon">
+        <span className="menu-screen-dot" style={colorVars(screen.color, dark)} />
+      </span>
+      <span className="archive-text">
+        <span className="archive-name">{screen.name}</span>
+        <span className="archive-meta">
+          {folder && <span className="archive-folder">{shortPath(folder, /^[A-Za-z]:\\Users\\[^\\]+/i.exec(folder)?.[0])}</span>}
+          <span>
+            {count} · {ago(entry.archivedAt)}
+          </span>
+        </span>
+      </span>
+    </button>
+  );
+}
+
+/** "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago", "Oct 30". */
+function ago(at: number): string {
+  const min = Math.round((Date.now() - at) / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h} h ago`;
+  const days = Math.round(h / 24);
+  if (days === 1) return "yesterday";
+  if (days < 7) return `${days} days ago`;
+  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function BrandMark() {
@@ -388,6 +478,15 @@ function ScreenTab({ screen }: { screen: Screen }) {
             New terminal here
           </MenuItem>
           <MenuSeparator />
+          <MenuItem
+            icon={<Archive size={15} />}
+            onSelect={() => {
+              setMenu(null);
+              archiveWithUndo(screen.id);
+            }}
+          >
+            Archive screen
+          </MenuItem>
           <MenuItem
             icon={<X size={15} />}
             danger

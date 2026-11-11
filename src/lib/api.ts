@@ -52,8 +52,13 @@ export interface Attention {
   at: number;
 }
 
+/** AI coding CLIs whose chats Track can reopen. */
+export const AGENT_TOOLS = ["claude", "codex", "gemini", "antigravity", "droid", "opencode", "pi"] as const;
+export type AgentTool = (typeof AGENT_TOOLS)[number];
+export const isAgentTool = (v: unknown): v is AgentTool => AGENT_TOOLS.includes(v as AgentTool);
+
 export interface AgentSession {
-  tool: "claude" | "codex";
+  tool: AgentTool;
   id: string;
 }
 
