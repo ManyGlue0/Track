@@ -61,11 +61,14 @@ export interface Anchor {
   y: number;
   /** Align the popover's right edge to x instead of its left edge. */
   alignRight?: boolean;
+  /** The button that opened it: pressing it again is its own toggle, not a
+   *  click outside (which would close the menu just for the click to reopen it). */
+  opener?: Element;
 }
 
 export function anchorFrom(el: Element, alignRight = false): Anchor {
   const r = el.getBoundingClientRect();
-  return { x: alignRight ? r.right : r.left, y: r.bottom + 6, alignRight };
+  return { x: alignRight ? r.right : r.left, y: r.bottom + 6, alignRight, opener: el };
 }
 
 export function Popover({
@@ -109,6 +112,7 @@ export function Popover({
     if (!anchor) return;
     const down = (e: PointerEvent) => {
       if (!ref.current || ref.current.contains(e.target as Node)) return;
+      if (anchor.opener?.contains(e.target as Node)) return;
       // A popover opened from this one (it comes later in the page) isn't "outside".
       const other = (e.target as Element).closest?.(".popover");
       if (other && ref.current.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) return;
