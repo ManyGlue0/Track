@@ -87,10 +87,10 @@ pub async fn pty_resize(core: CoreState<'_>, id: String, cols: u16, rows: u16) -
 }
 
 #[tauri::command]
-pub async fn pty_kill(core: CoreState<'_>, id: String) -> Result<(), String> {
+pub async fn pty_kill(core: CoreState<'_>, id: String, keep: Option<bool>) -> Result<(), String> {
     let ptys = core.ptys.clone();
     // Closing a console can block for a moment while its processes wind down.
-    std::thread::spawn(move || ptys.kill(&id));
+    std::thread::spawn(move || ptys.kill(&id, keep.unwrap_or(false)));
     Ok(())
 }
 
@@ -199,18 +199,18 @@ pub async fn sound_remove(core: CoreState<'_>, id: String) -> Result<(), String>
 // ---- integrations --------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn hook_status() -> Result<HookStatus, String> {
-    Ok(hook::status())
+pub async fn hook_status(agent: Option<String>) -> Result<HookStatus, String> {
+    Ok(hook::status(hook::agent(agent.as_deref().unwrap_or("claude"))?))
 }
 
 #[tauri::command]
-pub async fn hook_install() -> Result<HookStatus, String> {
-    hook::install()
+pub async fn hook_install(agent: Option<String>) -> Result<HookStatus, String> {
+    hook::install(hook::agent(agent.as_deref().unwrap_or("claude"))?)
 }
 
 #[tauri::command]
-pub async fn hook_remove() -> Result<HookStatus, String> {
-    hook::remove()
+pub async fn hook_remove(agent: Option<String>) -> Result<HookStatus, String> {
+    hook::remove(hook::agent(agent.as_deref().unwrap_or("claude"))?)
 }
 
 #[tauri::command]

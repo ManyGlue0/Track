@@ -28,6 +28,7 @@ export interface Settings {
   holsterNotify: boolean;
   holsterGlow: boolean;
   resumeChats: boolean;
+  restoreOutput: boolean;
   claudeResume: string;
   codexResume: string;
   launchAtStartup: boolean;
@@ -56,6 +57,9 @@ export interface Attention {
 export const AGENT_TOOLS = ["claude", "codex", "gemini", "antigravity", "droid", "opencode", "pi"] as const;
 export type AgentTool = (typeof AGENT_TOOLS)[number];
 export const isAgentTool = (v: unknown): v is AgentTool => AGENT_TOOLS.includes(v as AgentTool);
+
+/** CLIs whose settings.json takes Track's hook. */
+export type HookAgent = "claude" | "droid" | "gemini";
 
 export interface AgentSession {
   tool: AgentTool;
@@ -149,6 +153,8 @@ export interface SpawnRequest {
   admin?: boolean;
   /** An admin shell may show the UAC prompt now. */
   ask?: boolean;
+  /** First start since Track opened: show what it printed last time. */
+  restore?: boolean;
 }
 
 export const api = {
@@ -166,7 +172,8 @@ export const api = {
     invoke<{ info: TermInfo; reattached: boolean }>("pty_spawn", { request, onData }),
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),
   ptyResize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
-  ptyKill: (id: string) => invoke<void>("pty_kill", { id }),
+  /** `keep`: the terminal comes back later (archived), so its output is kept. */
+  ptyKill: (id: string, keep = false) => invoke<void>("pty_kill", { id, keep }),
   ptyAck: (id: string) => invoke<void>("pty_ack", { id }),
   ptyFocus: (id: string | null) => invoke<void>("pty_focus", { id }),
   ptyBusy: (id: string) => invoke<string | null>("pty_busy", { id }),
@@ -186,9 +193,9 @@ export const api = {
   soundRead: (id: string) => invoke<ArrayBuffer>("sound_read", { id }),
   soundRemove: (id: string) => invoke<void>("sound_remove", { id }),
 
-  hookStatus: () => invoke<HookStatus>("hook_status"),
-  hookInstall: () => invoke<HookStatus>("hook_install"),
-  hookRemove: () => invoke<HookStatus>("hook_remove"),
+  hookStatus: (agent: HookAgent) => invoke<HookStatus>("hook_status", { agent }),
+  hookInstall: (agent: HookAgent) => invoke<HookStatus>("hook_install", { agent }),
+  hookRemove: (agent: HookAgent) => invoke<HookStatus>("hook_remove", { agent }),
   codexStatus: () => invoke<CodexStatus>("codex_status"),
   codexInstall: () => invoke<CodexStatus>("codex_install"),
   codexRemove: () => invoke<CodexStatus>("codex_remove"),

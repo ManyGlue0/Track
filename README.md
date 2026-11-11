@@ -36,8 +36,9 @@ Track is for the days when you have a dev server, a build, a couple of AI agents
 - **Screens are tabs.** Each has a name, a pastel color, a folder its terminals start in, a notification sound and, if you want, a command every new terminal there runs first (`claude`, `npm run dev`…).
 - **1 to 16 terminals per screen**, in a grid that always fits: no holes, no overlapping, and a spring when terminals come and go.
 - **Real shells.** PowerShell 7, Windows PowerShell, cmd, Git Bash and WSL, detected at start. Right-click a shell in the **+ Terminal** menu to run it as administrator.
-- **Knows when you're needed.** Bells, OSC 9 / 777 notifications and the Claude Code hook ring the terminal, put a bell on its tab and play the screen's sound. A spinner on the tab shows an agent at work.
-- **Shells outlive the window.** Closing Track hides it to the tray; only Quit ends the shells. After a restart, screens and terminals come back in their folders, and Claude Code or Codex chats pick up where they were.
+- **Knows when you're needed.** Bells, OSC 9 / 777 notifications and the Claude Code, Droid and Gemini CLI hooks ring the terminal, put a bell on its tab and play the screen's sound. A spinner on the tab shows an agent at work.
+- **Shells outlive the window.** Closing Track hides it to the tray; only Quit ends the shells. After a restart, screens and terminals come back in their folders, showing what they printed before, and AI chats (Claude Code, Codex, Droid, Gemini CLI, OpenCode, Pi, Antigravity CLI) pick up where they were.
+- **Archive screens** you'll need again later: they leave the tab bar and come back, terminals and chats included, with one click.
 - **Carry terminals around.** Drag a terminal by its header to reorder the grid, or drop it on another screen's tab to move it there.
 - **"Open in Track" in Explorer**, at the top of the Windows 11 right-click menu for folders.
 - **Updates itself** from GitHub releases, signed, when you press Update in Settings.
@@ -82,6 +83,8 @@ The **+** after the tabs opens the new-screen sheet: name, color, the folder its
 
 Drag tabs to reorder them, double-click one to rename it, middle-click to close it. `Ctrl+Shift+E` edits the current screen.
 
+**Archive** a screen you're done with for now: right-click its tab → **Archive screen**, or drag the tab onto the archive button next to **⌄**. Its terminals end and the tab goes away (Undo in the message that appears). The archive button lists archived screens with their folder and when you archived them; click one to bring it back as the last tab, with its terminals reopened in their folders, their output and their chats.
+
 ### Terminals
 
 **+ Terminal** opens the default shell in the screen's folder; its **⌄** lists every shell and recent folders. Each terminal's header shows its shell and folder (pwsh, cmd and Git Bash report where they are as you `cd`), and its **⋯** menu has copy and paste, find, clear, **Open in File Explorer**, duplicate, rename, pop out, a color, and **Move to** another screen.
@@ -91,6 +94,7 @@ Drag tabs to reorder them, double-click one to rename it, middle-click to close 
 - **Drop files** from Explorer onto a terminal to paste their paths.
 - **Text size**: `Ctrl+=` / `Ctrl+-` for all terminals, `Ctrl+scroll` over one terminal for that one alone. Any installed font works (Settings → Look).
 - **Right-click** opens the terminal's menu, or pastes (Settings). Programs that use the mouse, like Claude Code's fullscreen mode, get the right-click themselves; `Shift+right-click` is always Track's.
+- **Output comes back** (Settings → Terminals → *Restore output after restart*, beta, on by default): a terminal reopened with Track shows what it printed before, colors and all, and the new shell continues right below it. Track saves each terminal's output (up to about ten thousand lines) when it quits, when a screen is archived, and every minute in between, so a crash or a reboot keeps it too.
 
 ### Administrator terminals
 
@@ -124,9 +128,23 @@ Every shortcut except the screen numbers can be changed in Settings.
 
 **Claude Code.** Settings → AI agents → Claude Code → **Install hook** adds hooks to `~/.claude/settings.json` that run `track.exe --hook <event>`. Inside a Track terminal they tell Track when Claude is working, when it's waiting for you and which chat is open; anywhere else they exit silently. Only notifications that block on you (a permission prompt, a question) ring the terminal; Claude's idle reminders don't. Your other hooks are left alone, and **Remove** takes out only Track's.
 
+**Droid and Gemini CLI.** Their hooks work like Claude Code's, so the same **Install hook** adds Track to `~/.factory/settings.json` (Droid) or `~/.gemini/settings.json` (Gemini CLI): the terminal knows when the agent works, waits for permission or is done, and which chat is open.
+
 **Codex.** Settings → AI agents → Codex → **Connect** adds Track to Codex's `notify` setting in `~/.codex/config.toml`, keeping any notify program you already had (Track calls it after itself).
 
-**Reopen chats.** When Track restarts, a terminal that was in a Claude Code or Codex chat types `claude --resume <id>` or `codex resume <id>` at its first prompt. Both commands can be changed in Settings. A chat you end yourself is forgotten.
+**Reopen chats.** When Track restarts, a terminal that was in an AI chat types the command that picks it up at its first prompt:
+
+| CLI | The exact chat (hook installed) | Otherwise, the latest chat in that folder |
+|---|---|---|
+| Claude Code | `claude --resume <id>` | `claude --continue` |
+| Codex | `codex resume <id>` | `codex resume --last` |
+| Droid | `droid -r <id>` | `droid -r` |
+| Gemini CLI | `gemini -r <id>` | `gemini -r latest` |
+| OpenCode | | `opencode -c` |
+| Pi | | `pi -c` |
+| Antigravity CLI | | `agy -c` |
+
+Track notices which CLI runs in each terminal from its processes, so the right-hand column works with no setup at all; a hook makes it the exact chat. Claude Code's and Codex's commands can be changed in Settings. A chat you end yourself is forgotten.
 
 <br clear="right">
 
@@ -142,7 +160,7 @@ Track is also a [Holster](https://github.com/ManyGlue0/Holster) app. With Holste
 
 ## Your data
 
-Everything lives in `%APPDATA%\app.track.desktop\`: `settings.json` (look, shells, shortcuts, recent and pinned folders, window placement), `workspace.json` (screens and terminals: names, colors, folders, open chats) and `sounds\` (sounds you imported). Track talks to nothing on the network except GitHub, and only when you press **Check** for updates. Its hook listener answers on loopback only.
+Everything lives in `%APPDATA%\app.track.desktop\`: `settings.json` (look, shells, shortcuts, recent and pinned folders, window placement), `workspace.json` (screens, archived screens and terminals: names, colors, folders, open chats), `scrollback\` (each terminal's output, while *Restore output after restart* is on; turning it off deletes the folder) and `sounds\` (sounds you imported). Track talks to nothing on the network except GitHub, and only when you press **Check** for updates. Its hook listener answers on loopback only.
 
 ## How it's built
 
@@ -152,11 +170,13 @@ Tauri 2 (Rust) with React, TypeScript and Vite; [xterm.js](https://xtermjs.org) 
 src-tauri/src/
   lib.rs        app setup: window, tray, plugins, commands
   pty.rs        one ConPTY per terminal, owned by the backend so shells outlive the window;
-                output streams to the UI and is kept (512 KB) for replay after a reload
+                output streams to the UI and is kept (2 MB) for replay after a reload,
+                and saved to scrollback\ so reopened terminals show it again
   elevated.rs   administrator terminals: the elevated helper and its named-pipe protocol
   scan.rs       a small VT scanner for bells, notifications, titles, folders and progress
   shells.rs     shell detection, a fresh environment per terminal, folder reporting
-  hook.rs       the --hook client and the Claude Code / Codex setup
+  hook.rs       the --hook client and the Claude Code, Droid, Gemini CLI and Codex setup
+  agents.rs     which AI CLI runs in a terminal, from its process tree
   holster.rs    Holster manifest, preview, signals and notifications
   explorer.rs   the Explorer menu's sparse package and `track <folder>`
   update.rs     checking for and installing updates from GitHub Releases

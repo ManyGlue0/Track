@@ -1,6 +1,6 @@
 [package]
 name = "track"
-version = "0.2.8"
+version = "0.2.9"
 description = "Track: every terminal you run, in one calm window."
 edition = "2021"
 

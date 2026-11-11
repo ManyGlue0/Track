@@ -18,14 +18,20 @@ use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::scan::{ScanEvent, Scanner};
 use crate::settings::Prefs;
 use crate::shells::{self, Shells};
 
 /// Output kept per terminal for reattaching after a reload.
-const REPLAY_CAP: usize = 512 * 1024;
+/// Output kept per terminal: replayed when the UI reloads, and saved to disk
+/// so a terminal reopened with Track shows what it printed before. Around
+/// ten thousand colored lines; xterm's own scrollback trims what's beyond.
+const REPLAY_CAP: usize = 2 * 1024 * 1024;
+/// How often printed output is saved, for when Track doesn't get to quit
+/// (a crash, a reboot): every this many agent polls.
+const SAVE_EVERY: u32 = 20;
 /// A hook report makes the scanner's bell/notify redundant for a moment
 /// (Claude Code may ring the bell for the same event).
 const HOOK_SHADOW: Duration = Duration::from_secs(3);
@@ -52,8 +58,10 @@ pub struct Progress {
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSession {
-    /// "claude" | "codex"
+    /// "claude" | "codex" | "droid" | "gemini" | "opencode" | "pi" | "antigravity"
     pub tool: String,
+    /// Empty when only the CLI is known (it never said which chat): reopening
+    /// continues its latest chat in the terminal's folder.
     pub id: String,
 }
 
@@ -94,6 +102,8 @@ impl Console for LocalConsole {
 struct Out {
     replay: Vec<u8>,
     sink: Option<Channel<InvokeResponseBody>>,
+    /// Printed something since it was last saved.
+    dirty: bool,
 }
 
 struct Session {
@@ -106,6 +116,8 @@ struct Session {
     last_raise: Mutex<Option<(String, Instant)>>,
     /// A command to type at the first prompt (resuming a chat), and the chat it resumes.
     startup: Mutex<Option<(String, Option<AgentSession>)>>,
+    /// The AI CLI last seen running in this terminal (see `watch_agents`).
+    cli_seen: Mutex<Option<&'static str>>,
 }
 
 impl Session {
@@ -121,6 +133,7 @@ impl Session {
     fn output(&self, chunk: &[u8]) {
         let mut out = self.out.lock().unwrap();
         out.replay.extend_from_slice(chunk);
+        out.dirty = true;
         if out.replay.len() > REPLAY_CAP + REPLAY_CAP / 4 {
             let cut = out.replay.len() - REPLAY_CAP;
             // Start the replay on a line boundary so it doesn't begin mid-sequence.
@@ -163,6 +176,10 @@ pub struct SpawnRequest {
     /// rather than Track reopening it at start).
     #[serde(default)]
     pub ask: bool,
+    /// First start of this terminal since Track opened: show what it printed
+    /// last time before the new shell.
+    #[serde(default)]
+    pub restore: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -183,24 +200,147 @@ pub struct Ptys {
     shutting_down: AtomicBool,
 }
 
+/// How often terminals are checked for a running AI CLI.
+const AGENT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 impl Ptys {
     pub fn new(app: AppHandle, prefs: Arc<Prefs>, shells: Arc<Shells>) -> Arc<Self> {
-        Arc::new(Self {
+        let me = Arc::new(Self {
             app,
             prefs,
             shells,
             sessions: Mutex::new(HashMap::new()),
             focused: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
-        })
+        });
+        let weak = Arc::downgrade(&me);
+        std::thread::spawn(move || {
+            let mut tick = 0u32;
+            while let Some(ptys) = weak.upgrade() {
+                ptys.watch_agents();
+                tick += 1;
+                if tick % SAVE_EVERY == 0 {
+                    ptys.save_all(true);
+                }
+                drop(ptys);
+                std::thread::sleep(AGENT_POLL);
+            }
+        });
+        me
+    }
+
+    /// Notices AI CLIs running in terminals, for the ones that never say which
+    /// chat they have open: knowing the CLI is enough to continue its latest
+    /// chat in that folder. A chat a hook reported exactly is kept as is. When
+    /// a CLI seen here is gone, its chat is over.
+    fn watch_agents(&self) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        let sessions: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        if sessions.is_empty() {
+            return;
+        }
+        let Some(snap) = crate::agents::Snapshot::take() else { return };
+        for s in sessions {
+            let (pid, current) = {
+                let info = s.info.lock().unwrap();
+                if info.exit_code.is_some() {
+                    continue;
+                }
+                (info.pid, info.agent_session.clone())
+            };
+            // Still waiting to type a resume line: its CLI hasn't started yet.
+            let Some(pid) = pid.filter(|_| s.startup.lock().unwrap().is_none()) else { continue };
+            let found = crate::agents::cli_under(&snap, pid);
+            let mut seen = s.cli_seen.lock().unwrap();
+            match found {
+                Some(tool) => {
+                    *seen = Some(tool);
+                    if current.as_ref().is_none_or(|c| c.tool != tool) {
+                        self.set_agent_session(&s, Some(AgentSession { tool: tool.into(), id: String::new() }));
+                    }
+                }
+                None => {
+                    if seen.take().is_some() && current.is_some() && !self.shutting_down.load(Ordering::SeqCst) {
+                        self.set_agent_session(&s, None);
+                    }
+                }
+            }
+        }
     }
 
     fn get(&self, id: &str) -> Option<Arc<Session>> {
         self.sessions.lock().unwrap().get(id).cloned()
+    }
+
+    fn output_file(&self, id: &str) -> Option<PathBuf> {
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return None;
+        }
+        self.app.path().app_data_dir().ok().map(|d| d.join("scrollback").join(format!("{id}.vt")))
+    }
+
+    /// Writes a terminal's output to disk (while restoring output is on).
+    fn save_output(&self, id: &str, s: &Session) {
+        if !self.prefs.get().restore_output {
+            return;
+        }
+        let Some(path) = self.output_file(id) else { return };
+        let bytes = {
+            let mut out = s.out.lock().unwrap();
+            out.dirty = false;
+            out.replay.clone()
+        };
+        if bytes.is_empty() {
+            return;
+        }
+        let tmp = path.with_extension("vt.tmp");
+        let ok = path.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+            && std::fs::write(&tmp, &bytes).is_ok()
+            && std::fs::rename(&tmp, &path).is_ok();
+        if !ok {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// Saves every terminal's output (`only_changed`: those that printed since).
+    pub fn save_all(&self, only_changed: bool) {
+        let all: Vec<(String, Arc<Session>)> = self.sessions.lock().unwrap().iter().map(|(k, s)| (k.clone(), s.clone())).collect();
+        for (id, s) in all {
+            // Ended ones were saved (or forgotten) when they were closed.
+            if s.info.lock().unwrap().exit_code.is_some() {
+                continue;
+            }
+            if !only_changed || s.out.lock().unwrap().dirty {
+                self.save_output(&id, &s);
+            }
+        }
+    }
+
+    fn forget_output(&self, id: &str) {
+        if let Some(path) = self.output_file(id) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Restoring output was turned off: nothing printed stays on disk.
+    pub fn forget_all_output(&self) {
+        if let Ok(dir) = self.app.path().app_data_dir() {
+            let _ = std::fs::remove_dir_all(dir.join("scrollback"));
+        }
+    }
+
+    /// What a terminal printed last time, ready to show again: without its
+    /// unfinished last line (the old prompt, which the new shell draws again)
+    /// and leaving any full-screen program it was in.
+    fn saved_output(&self, id: &str) -> Vec<u8> {
+        let Some(bytes) = self.output_file(id).and_then(|p| std::fs::read(p).ok()) else { return Vec::new() };
+        settle_restored(bytes)
     }
 
     pub fn spawn(self: &Arc<Self>, req: SpawnRequest, sink: Channel<InvokeResponseBody>) -> Result<SpawnResult, String> {
@@ -219,6 +359,12 @@ impl Ptys {
         }
 
         let settings = self.prefs.get();
+        // A terminal reopened with Track starts with what it printed last time.
+        // It goes out first: ConPTY starts the shell at the cursor it leaves.
+        let restored = if req.restore && settings.restore_output { self.saved_output(&req.id) } else { Vec::new() };
+        if !restored.is_empty() {
+            let _ = sink.send(InvokeResponseBody::Raw(restored.clone()));
+        }
         let shell = self
             .shells
             .resolve(&req.shell, &settings.default_shell)
@@ -268,10 +414,11 @@ impl Ptys {
             master: Mutex::new(Some(console)),
             writer: Mutex::new(Some(writer)),
             killer: Mutex::new(killer),
-            out: Mutex::new(Out { replay: Vec::new(), sink: Some(sink) }),
+            out: Mutex::new(Out { replay: restored, sink: Some(sink), dirty: false }),
             last_hook: Mutex::new(None),
             last_raise: Mutex::new(None),
             startup: Mutex::new(req.startup.clone().filter(|c| !c.trim().is_empty()).map(|c| (c, req.resume.clone()))),
+            cli_seen: Mutex::new(None),
         });
         self.sessions.lock().unwrap().insert(req.id.clone(), session.clone());
 
@@ -368,7 +515,14 @@ impl Ptys {
         }
     }
 
-    pub fn kill(&self, id: &str) {
+    /// Ends a terminal. `keep`: it comes back later (an archived screen), so
+    /// its output is saved; otherwise its saved output is forgotten.
+    pub fn kill(&self, id: &str, keep: bool) {
+        match (keep, self.get(id)) {
+            (true, Some(s)) => self.save_output(id, &s),
+            (false, _) => self.forget_output(id),
+            _ => {}
+        }
         if let Some(s) = self.get(id) {
             let _ = s.killer.lock().unwrap().kill();
             s.close_console();
@@ -377,6 +531,7 @@ impl Ptys {
     }
 
     pub fn kill_all(&self) {
+        self.save_all(false);
         let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in all {
             let _ = s.killer.lock().unwrap().kill();
@@ -528,14 +683,21 @@ impl Ptys {
         let Some(s) = self.get(id) else { return };
         *s.last_hook.lock().unwrap() = Some(Instant::now());
         let field = |names: &[&str]| names.iter().find_map(|n| payload.get(*n).and_then(Value::as_str)).map(str::to_string);
-        // Every Claude Code event names its session; Codex's names its thread.
-        if event == "codex" {
+        // Droid and Gemini CLI report as `<tool>:<event>`; bare names are
+        // Claude Code's (and "codex", Codex's notify).
+        let (tool, event) = match event.split_once(':') {
+            Some((tool, event)) => (tool, event),
+            None if event == "codex" => ("codex", event),
+            None => ("claude", event),
+        };
+        // Every hook event names its session; Codex's names its thread.
+        if tool == "codex" {
             if let Some(thread) = field(&["thread-id", "thread_id", "session-id", "session_id", "conversation-id"]) {
                 self.set_agent_session(&s, Some(AgentSession { tool: "codex".into(), id: thread }));
             }
         } else if event != "session-end" {
-            if let Some(sid) = field(&["session_id"]) {
-                self.set_agent_session(&s, Some(AgentSession { tool: "claude".into(), id: sid }));
+            if let Some(sid) = field(&["session_id"]).filter(|id| !id.is_empty() && id != "unknown") {
+                self.set_agent_session(&s, Some(AgentSession { tool: tool.into(), id: sid }));
             }
         }
         match event {
@@ -614,19 +776,94 @@ enum Need {
     Nothing,
 }
 
-/// What a Claude Code notification asks of you, by its `notification_type`.
+/// What a Claude Code (or Droid, or Gemini CLI) notification asks of you, by
+/// its `notification_type`.
 /// Older versions don't send one: only their idle reminder can be told apart.
 fn notification_need(kind: Option<&str>, message: &str) -> Need {
     match kind {
         Some(
             "permission_prompt" | "worker_permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog"
-            | "agent_needs_input",
+            | "agent_needs_input"
+            // Gemini CLI's permission prompt.
+            | "ToolPermission",
         ) => Need::You,
         Some("push_notification") => Need::Note,
         Some(_) => Need::Nothing,
         None if message.to_lowercase().contains("waiting for your input") => Need::Nothing,
         None => Need::You,
     }
+}
+
+/// Saved output made ready to show before a new shell: leave whatever a
+/// full-screen program had switched on, then clear from the start of the
+/// cursor's line down. The cursor sat on the old prompt (or on a program's
+/// input line), so the new shell's prompt takes its place, seamlessly.
+/// ConPTY starts the shell wherever this leaves the cursor.
+fn settle_restored(bytes: Vec<u8>) -> Vec<u8> {
+    let mut bytes = without_queries(&bytes);
+    if bytes.is_empty() {
+        return bytes;
+    }
+    // Leaving the alternate screen also restores the cursor saved on entering
+    // it, so it's only sent when the output is still in there.
+    let last = |pat: &[u8]| bytes.windows(pat.len()).rposition(|w| w == pat);
+    let entered = [&b"\x1b[?1049h"[..], b"\x1b[?1047h", b"\x1b[?47h"].iter().filter_map(|p| last(p)).max();
+    let left = [&b"\x1b[?1049l"[..], b"\x1b[?1047l", b"\x1b[?47l"].iter().filter_map(|p| last(p)).max();
+    let in_alt = entered > left;
+    bytes.extend_from_slice(b"\x1b[0m");
+    if in_alt {
+        bytes.extend_from_slice(b"\x1b[?1049l");
+    }
+    // Cursor shown; mouse reporting, bracketed paste and app cursor keys off.
+    bytes.extend_from_slice(b"\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\r\x1b[J");
+    bytes
+}
+
+/// Output with the questions programs asked the terminal taken out (cursor
+/// position, device attributes, mode and color queries). Shown again, xterm
+/// would answer them into the new shell, and ConPTY would take a stale
+/// cursor position for the one it asks at start.
+fn without_queries(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == 0x1b && input.get(i + 1) == Some(&b'[') {
+            // CSI: parameters and intermediates, then a final byte 0x40..=0x7e.
+            let body = i + 2;
+            let mut j = body;
+            while j < input.len() && (0x20..=0x3f).contains(&input[j]) {
+                j += 1;
+            }
+            if j < input.len() {
+                let params = &input[body..j];
+                let fin = input[j];
+                let query = matches!(fin, b'n' | b'c')
+                    || (fin == b'p' && params.ends_with(b"$"))
+                    || (fin == b'u' && params.starts_with(b"?"))
+                    || (fin == b'q' && params.starts_with(b">"));
+                if !query {
+                    out.extend_from_slice(&input[i..=j]);
+                }
+                i = j + 1;
+                continue;
+            }
+        } else if input[i] == 0x1b && input.get(i + 1) == Some(&b']') {
+            // OSC up to BEL or ST; "…;?" asks for a color.
+            let mut j = i + 2;
+            while j < input.len() && input[j] != 0x07 && !(input[j] == 0x1b && input.get(j + 1) == Some(&b'\\')) {
+                j += 1;
+            }
+            let end = if j < input.len() && input[j] == 0x07 { j + 1 } else { (j + 2).min(input.len()) };
+            if !input[i + 2..j.min(input.len())].ends_with(b";?") {
+                out.extend_from_slice(&input[i..end]);
+            }
+            i = end;
+            continue;
+        }
+        out.push(input[i]);
+        i += 1;
+    }
+    out
 }
 
 /// The first program running under a shell (its child processes, minus the
@@ -670,6 +907,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restored_output_ends_on_a_fresh_line() {
+        let has = |b: &[u8], pat: &[u8]| b.windows(pat.len()).any(|w| w == pat);
+        // ConPTY may reach the prompt's row by moving there, not by newlines.
+        let plain = settle_restored(b"PS C:\\> ls\r\nfile\x1b[3;1HPS C:\\> ".to_vec());
+        assert!(plain.starts_with(b"PS C:\\> ls\r\nfile\x1b[3;1HPS C:\\> \x1b[0m"), "nothing printed is lost");
+        assert!(!has(&plain, b"\x1b[?1049l"), "not in the alternate screen: the cursor stays put");
+        assert!(plain.ends_with(b"\r\x1b[J"), "the old prompt line gives way to the new one");
+        let tui = settle_restored(b"PS> opencode\r\n\x1b[?1049h\x1b[Hframe\r\n".to_vec());
+        assert!(has(&tui, b"\x1b[0m\x1b[?1049l"));
+        let done = settle_restored(b"\x1b[?1049hframe\r\n\x1b[?1049lPS> \r\n".to_vec());
+        assert!(!has(&done, b"\x1b[0m\x1b[?1049l"));
+        assert!(settle_restored(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn restored_output_asks_nothing() {
+        let cleaned = without_queries(b"\x1b[6n\x1b[?9001hPS \x1b[31mred\x1b[0m\x1b[c\x1b]11;?\x07\x1b]0;title\x07\x1b[?2004$p\x1b[?u done");
+        assert_eq!(cleaned, b"\x1b[?9001hPS \x1b[31mred\x1b[0m\x1b]0;title\x07 done".to_vec());
+    }
+
+    #[test]
     fn what_notifications_need() {
         assert_eq!(notification_need(Some("permission_prompt"), "Claude needs your permission to use Bash"), Need::You);
         assert_eq!(notification_need(Some("elicitation_dialog"), "Claude has a question"), Need::You);
@@ -678,5 +936,6 @@ mod tests {
         assert_eq!(notification_need(Some("push_notification"), "Build is green"), Need::Note);
         assert_eq!(notification_need(None, "Claude is waiting for your input"), Need::Nothing);
         assert_eq!(notification_need(None, "Claude needs your permission to use Bash"), Need::You);
+        assert_eq!(notification_need(Some("ToolPermission"), "Allow run_shell_command?"), Need::You);
     }
 }

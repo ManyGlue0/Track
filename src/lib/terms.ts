@@ -7,6 +7,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { resumeLine } from "./agents";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -66,6 +67,10 @@ function options(s: Settings | null): ITerminalOptions {
     scrollOnUserInput: true,
   };
 }
+
+/** Terminals whose shell started since Track opened. Their first start shows
+ *  what they printed last time; a restart keeps what's already on screen. */
+const shown = new Set<string>();
 
 export function get(id: string): Terminal | undefined {
   return entries.get(id)?.term;
@@ -213,9 +218,8 @@ async function start(e: Entry, consent = false) {
   const fresh = freshTerms.delete(e.id);
   const s = st.settings;
   const resume = s?.resumeChats ? meta.resume : null;
-  const template = resume ? (resume.tool === "claude" ? s?.claudeResume : s?.codexResume) : null;
-  const resumeLine = resume && template?.includes("{id}") ? template.replaceAll("{id}", resume.id) : null;
-  const startup = resumeLine ?? (fresh ? screen?.command?.trim() || null : null);
+  const reopen = resume ? resumeLine(resume, s) : null;
+  const startup = reopen ?? (fresh ? screen?.command?.trim() || null : null);
   try {
     const res = await api.ptySpawn(
       {
@@ -225,12 +229,14 @@ async function start(e: Entry, consent = false) {
         cols: e.term.cols,
         rows: e.term.rows,
         startup,
-        resume: resumeLine ? resume : null,
+        resume: reopen ? resume : null,
         admin: !!meta.admin,
         ask: fresh || consent,
+        restore: !shown.has(e.id),
       },
       channel as Channel<ArrayBuffer>,
     );
+    shown.add(e.id);
     useStore.getState().applyInfo(res.info);
     if (!meta.shell && res.info.shell) useStore.getState().updateTerm(e.id, { shell: res.info.shell });
   } catch (err) {
@@ -258,6 +264,8 @@ export function dispose(id: string) {
   e.term.dispose();
   e.host.remove();
   entries.delete(id);
+  // Coming back (an archived screen restored) shows its saved output again.
+  shown.delete(id);
 }
 
 export function focus(id: string) {

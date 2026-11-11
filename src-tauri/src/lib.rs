@@ -1,3 +1,4 @@
+mod agents;
 pub mod elevated;
 pub mod hook;
 
@@ -47,6 +48,11 @@ pub fn apply_settings_change(app: &AppHandle, before: &Settings, after: &Setting
     }
     if before.launch_at_startup != after.launch_at_startup {
         sync_autostart(app, after.launch_at_startup);
+    }
+    if before.restore_output && !after.restore_output {
+        if let Some(core) = app.try_state::<Arc<Core>>() {
+            core.ptys.forget_all_output();
+        }
     }
 }
 

@@ -520,7 +520,7 @@ function removeScreen(id: string, archive: boolean) {
   const archived = archive
   ? [{ screen, terms: screen.terminals.map((t) => ws.terms[t]).filter(Boolean), archivedAt: Date.now() }, ...ws.archived]
   : ws.archived;
-  for (const t of screen.terminals) endTerminal(t);
+  for (const t of screen.terminals) endTerminal(t, archive);
   const terms = { ...ws.terms };
   for (const t of ws.screens[idx].terminals) delete terms[t];
   let screens = ws.screens.filter((s) => s.id !== id);
@@ -538,8 +538,8 @@ function removeScreen(id: string, archive: boolean) {
   useStore.setState({ ws: { ...ws, screens, activeScreen: active, terms, archived }, runtime, popped: null });
 }
 
-function endTerminal(id: string) {
-  void api.ptyKill(id);
+function endTerminal(id: string, keep = false) {
+  void api.ptyKill(id, keep);
   terms?.dispose(id);
 }
 

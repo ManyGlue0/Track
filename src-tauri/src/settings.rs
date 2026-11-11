@@ -41,6 +41,8 @@ pub struct Settings {
     pub holster_glow: bool,
     /// Reopen AI chats (Claude Code, Codex) when Track reopens their terminals.
     pub resume_chats: bool,
+    /// Terminals reopened with Track show what they printed before.
+    pub restore_output: bool,
     /// What to type to resume a chat; `{id}` is the chat's id.
     pub claude_resume: String,
     pub codex_resume: String,
@@ -83,6 +85,7 @@ impl Default for Settings {
             holster_notify: true,
             holster_glow: true,
             resume_chats: true,
+            restore_output: true,
             claude_resume: "claude --resume {id}".into(),
             codex_resume: "codex resume {id}".into(),
             launch_at_startup: false,

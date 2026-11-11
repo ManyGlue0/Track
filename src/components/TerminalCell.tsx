@@ -25,6 +25,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { requestClose as closeWithCheck } from "../lib/actions";
 import { beginTermDrag, justDragged } from "../lib/drag";
+import { AGENTS } from "../lib/agents";
 import { api, type Attention } from "../lib/api";
 import type { Rect } from "../lib/layout";
 import { conceal, pageSpring, spring } from "../lib/motion";
@@ -481,7 +482,7 @@ function TerminalMenu({
           </MenuItem>
         )}
         {meta?.resume && (
-          <MenuItem icon={<MessageSquareOff size={15} />} onSelect={run(() => useStore.getState().updateTerm(id, { resume: null }))} trailing={<span className="menu-keys">{meta.resume.tool === "claude" ? "Claude" : "Codex"}</span>}>
+          <MenuItem icon={<MessageSquareOff size={15} />} onSelect={run(() => useStore.getState().updateTerm(id, { resume: null }))} trailing={<span className="menu-keys">{AGENTS[meta.resume.tool]?.name ?? meta.resume.tool}</span>}>
             Don't reopen this chat
           </MenuItem>
         )}

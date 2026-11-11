@@ -1,6 +1,7 @@
-//! The Claude Code hook. Installed into `~/.claude/settings.json`, Claude Code
-//! runs `track.exe --hook <event>` on its session, prompt, notification, tool and
-//! stop events.
+//! Hooks for AI coding CLIs. Claude Code, Droid and Gemini CLI share one hook
+//! format (`hooks.<Event>[].hooks[].command` in their settings.json); Track
+//! adds `track.exe --hook <event>` (or `<tool>:<event>` for Droid and Gemini)
+//! to their session, prompt, notification, tool and stop events.
 //! That process (see `run_client`) finds which Track terminal it's in from the
 //! environment the terminal was started with, reports to Track's loopback
 //! listener and exits at once. Outside Track it does nothing.
@@ -18,8 +19,8 @@ use crate::settings::write_atomic;
 /// Claude Code event → the name Track's listener knows it by. SessionStart and
 /// SessionEnd tell Track which chat runs in a terminal, so it can resume it.
 /// PostToolUse says Claude is at work again after you answered a permission
-/// prompt (nothing else does until it stops).
-const EVENTS: [(&str, &str); 6] = [
+/// prompt (nothing else does until it stops). Droid uses the same names.
+const CLAUDE_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
     ("UserPromptSubmit", "prompt"),
     ("Notification", "notification"),
@@ -27,6 +28,37 @@ const EVENTS: [(&str, &str); 6] = [
     ("Stop", "stop"),
     ("SessionEnd", "session-end"),
 ];
+
+/// Gemini CLI's names for the same moments.
+const GEMINI_EVENTS: &[(&str, &str)] = &[
+    ("SessionStart", "session-start"),
+    ("BeforeAgent", "prompt"),
+    ("Notification", "notification"),
+    ("AfterTool", "tool-done"),
+    ("AfterAgent", "stop"),
+    ("SessionEnd", "session-end"),
+];
+
+/// A CLI whose settings.json takes Track's hook.
+pub struct Agent {
+    /// "claude" | "droid" | "gemini": the `tool` of the chats it reports.
+    pub id: &'static str,
+    /// As people know it, for messages.
+    pub name: &'static str,
+    events: &'static [(&'static str, &'static str)],
+    /// In the CLI's unit: seconds for Claude Code and Droid, ms for Gemini.
+    timeout: u64,
+}
+
+pub const AGENTS: [Agent; 3] = [
+    Agent { id: "claude", name: "Claude Code", events: CLAUDE_EVENTS, timeout: 5 },
+    Agent { id: "droid", name: "Droid", events: CLAUDE_EVENTS, timeout: 5 },
+    Agent { id: "gemini", name: "Gemini CLI", events: GEMINI_EVENTS, timeout: 5000 },
+];
+
+pub fn agent(id: &str) -> Result<&'static Agent, String> {
+    AGENTS.iter().find(|a| a.id == id).ok_or_else(|| format!("Track doesn't know {id}"))
+}
 
 /// Runs as `track.exe --hook <event> [args…]`. Always exits 0: a hook must never
 /// get in the agent's way.
@@ -55,7 +87,11 @@ pub fn run_client(event: &str, rest: &[String]) -> i32 {
     let term = std::env::var("TRACK_TERM").unwrap_or_default();
     let port = std::env::var("TRACK_PORT").ok().and_then(|p| p.parse::<u16>().ok());
     let (Some(port), false) = (port, term.is_empty()) else { return 0 };
-    let safe = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    // Gemini CLI reads a hook's stdout as JSON: an empty object changes nothing.
+    if event.starts_with("gemini:") {
+        print!("{{}}");
+    }
+    let safe = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ':');
     if !safe(&term) || !safe(event) {
         return 0;
     }
@@ -78,11 +114,18 @@ pub fn run_client(event: &str, rest: &[String]) -> i32 {
     0
 }
 
-fn settings_path() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-        return Some(PathBuf::from(dir).join("settings.json"));
+fn settings_path(agent: &Agent) -> Option<PathBuf> {
+    if agent.id == "claude" {
+        if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+            return Some(PathBuf::from(dir).join("settings.json"));
+        }
     }
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude").join("settings.json"))
+    let dir = match agent.id {
+        "droid" => ".factory",
+        "gemini" => ".gemini",
+        _ => ".claude",
+    };
+    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(dir).join("settings.json"))
 }
 
 fn exe_path() -> String {
@@ -91,12 +134,21 @@ fn exe_path() -> String {
     std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_default()
 }
 
-fn command_for(event: &str) -> String {
-    format!("\"{}\" --hook {event}", exe_path())
+/// Claude Code's entries keep their plain event names (as installed before
+/// other CLIs joined); the others say whose they are.
+fn command_for(agent: &Agent, event: &str) -> String {
+    match agent.id {
+        "claude" => format!("\"{}\" --hook {event}", exe_path()),
+        id => format!("\"{}\" --hook {id}:{event}", exe_path()),
+    }
 }
 
+/// `"…/track.exe" --hook …` (any Track exe: an installed copy, a dev build).
 fn is_ours(cmd: &str) -> bool {
-    cmd.to_lowercase().contains("track.exe\" --hook ")
+    let cmd = cmd.to_lowercase();
+    let Some(end) = cmd.find(".exe\" --hook ") else { return false };
+    let exe = &cmd[..end];
+    exe[exe.rfind(['/', '\\', '"']).map_or(0, |i| i + 1)..].starts_with("track")
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,12 +161,12 @@ pub struct HookStatus {
     pub message: Option<String>,
 }
 
-fn read_settings() -> Result<(PathBuf, Value), String> {
-    let path = settings_path().ok_or("Couldn't find your user folder")?;
+fn read_settings(agent: &Agent) -> Result<(PathBuf, Value), String> {
+    let path = settings_path(agent).ok_or("Couldn't find your user folder")?;
     let value = match std::fs::read_to_string(&path) {
         Ok(text) if text.trim().is_empty() => json!({}),
         Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| format!("Claude Code's settings.json isn't valid JSON ({e}). Fix it, then try again."))?,
+            .map_err(|e| format!("{}'s settings.json isn't valid JSON ({e}). Fix it, then try again.", agent.name))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
         Err(e) => return Err(e.to_string()),
     };
@@ -137,19 +189,20 @@ fn commands(settings: &Value, event: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn status() -> HookStatus {
-    let path = settings_path().map(|p| p.display().to_string()).unwrap_or_default();
-    let claude_dir = settings_path().and_then(|p| p.parent().map(|d| d.is_dir())).unwrap_or(false);
-    match read_settings() {
+pub fn status(agent: &Agent) -> HookStatus {
+    let path = settings_path(agent).map(|p| p.display().to_string()).unwrap_or_default();
+    let set_up = settings_path(agent).and_then(|p| p.parent().map(|d| d.is_dir())).unwrap_or(false);
+    match read_settings(agent) {
         Err(message) => HookStatus { state: "error".into(), path, message: Some(message) },
         Ok((_, settings)) => {
-            let ours: Vec<Vec<String>> = EVENTS
+            let ours: Vec<Vec<String>> = agent
+                .events
                 .iter()
                 .map(|(ev, _)| commands(&settings, ev).into_iter().filter(|c| is_ours(c)).collect())
                 .collect();
             let state = if ours.iter().all(|c| c.is_empty()) {
-                if claude_dir { "off" } else { "missing" }
-            } else if EVENTS.iter().zip(&ours).all(|((_, name), cmds)| cmds.iter().any(|c| *c == command_for(name))) {
+                if set_up { "off" } else { "missing" }
+            } else if agent.events.iter().zip(&ours).all(|((_, name), cmds)| cmds.iter().any(|c| *c == command_for(agent, name))) {
                 "on"
             } else {
                 "outdated"
@@ -160,10 +213,10 @@ pub fn status() -> HookStatus {
 }
 
 /// Removes Track's hook entries, leaving everything else as it was.
-fn strip(settings: &mut Value) {
+fn strip(settings: &mut Value, agent: &Agent) {
     let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else { return };
-    for (event, _) in EVENTS {
-        let Some(groups) = hooks.get_mut(event).and_then(Value::as_array_mut) else { continue };
+    for (event, _) in agent.events {
+        let Some(groups) = hooks.get_mut(*event).and_then(Value::as_array_mut) else { continue };
         for g in groups.iter_mut() {
             if let Some(list) = g.get_mut("hooks").and_then(Value::as_array_mut) {
                 list.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(is_ours));
@@ -171,7 +224,7 @@ fn strip(settings: &mut Value) {
         }
         groups.retain(|g| g.get("hooks").and_then(Value::as_array).is_none_or(|l| !l.is_empty()));
         if groups.is_empty() {
-            hooks.remove(event);
+            hooks.remove(*event);
         }
     }
     if hooks.is_empty() {
@@ -181,53 +234,56 @@ fn strip(settings: &mut Value) {
     }
 }
 
-pub fn install() -> Result<HookStatus, String> {
-    let (path, mut settings) = read_settings()?;
+pub fn install(agent: &Agent) -> Result<HookStatus, String> {
+    let (path, mut settings) = read_settings(agent)?;
     if !settings.is_object() {
-        return Err("Claude Code's settings.json isn't an object".into());
+        return Err(format!("{}'s settings.json isn't an object", agent.name));
     }
-    strip(&mut settings);
+    strip(&mut settings, agent);
     let obj = settings.as_object_mut().unwrap();
     let hooks = obj.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
     if !hooks.is_object() {
         *hooks = Value::Object(Map::new());
     }
     let hooks = hooks.as_object_mut().unwrap();
-    for (event, name) in EVENTS {
-        let entry = json!({ "hooks": [{ "type": "command", "command": command_for(name), "timeout": 5 }] });
-        match hooks.get_mut(event).and_then(Value::as_array_mut) {
+    for (event, name) in agent.events {
+        let entry = json!({ "hooks": [{ "type": "command", "command": command_for(agent, name), "timeout": agent.timeout }] });
+        match hooks.get_mut(*event).and_then(Value::as_array_mut) {
             Some(groups) => groups.push(entry),
             None => {
-                hooks.insert(event.into(), json!([entry]));
+                hooks.insert((*event).into(), json!([entry]));
             }
         }
     }
-    write(&path, &settings)?;
-    Ok(status())
+    write(&path, &settings, agent)?;
+    Ok(status(agent))
 }
 
-pub fn remove() -> Result<HookStatus, String> {
-    let (path, mut settings) = read_settings()?;
-    strip(&mut settings);
+pub fn remove(agent: &Agent) -> Result<HookStatus, String> {
+    let (path, mut settings) = read_settings(agent)?;
+    strip(&mut settings, agent);
     if path.exists() {
-        write(&path, &settings)?;
+        write(&path, &settings, agent)?;
     }
-    Ok(status())
+    Ok(status(agent))
 }
 
-fn write(path: &PathBuf, settings: &Value) -> Result<(), String> {
+fn write(path: &PathBuf, settings: &Value, agent: &Agent) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())? + "\n";
-    write_atomic(path, &text).map_err(|e| format!("Couldn't write Claude Code's settings: {e}"))
+    write_atomic(path, &text).map_err(|e| format!("Couldn't write {}'s settings: {e}", agent.name))
 }
 
-/// Track moved (an update, a new install folder): point the hook at this copy.
+/// Track moved (an update, a new install folder) or gained events: point every
+/// installed hook at this copy.
 pub fn refresh_if_installed() {
-    if status().state == "outdated" {
-        if let Err(e) = install() {
-            eprintln!("hook: couldn't update the Claude Code hook: {e}");
+    for agent in &AGENTS {
+        if status(agent).state == "outdated" {
+            if let Err(e) = install(agent) {
+                eprintln!("hook: couldn't update the {} hook: {e}", agent.name);
+            }
         }
     }
 }
@@ -248,8 +304,36 @@ mod tests {
                 "Notification": [{ "hooks": [{ "type": "command", "command": "\"C:/T/track.exe\" --hook notification" }] }]
             }
         });
-        strip(&mut s);
+        strip(&mut s, &AGENTS[0]);
         assert_eq!(s, json!({ "model": "x", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] } }));
+    }
+
+    #[test]
+    fn installs_and_removes_in_each_cli() {
+        // A throwaway user folder: the real ~/.gemini and ~/.factory stay untouched.
+        let home = std::env::temp_dir().join(format!("track-hook-test-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".gemini")).unwrap();
+        std::fs::write(home.join(".gemini").join("settings.json"), r#"{ "general": { "vimMode": true } }"#).unwrap();
+        std::env::set_var("USERPROFILE", &home);
+        for agent in &AGENTS[1..] {
+            assert_eq!(install(agent).unwrap().state, "on", "{}", agent.name);
+            let written: Value = serde_json::from_str(&std::fs::read_to_string(settings_path(agent).unwrap()).unwrap()).unwrap();
+            for (event, _) in agent.events {
+                assert_eq!(commands(&written, event).len(), 1, "{} {event}", agent.name);
+            }
+            assert_eq!(remove(agent).unwrap().state, "off", "{}", agent.name);
+        }
+        let gemini: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".gemini").join("settings.json")).unwrap()).unwrap();
+        assert_eq!(gemini, json!({ "general": { "vimMode": true } }));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn commands_say_whose_they_are() {
+        assert!(command_for(&AGENTS[0], "stop").ends_with("\" --hook stop"));
+        assert!(command_for(&AGENTS[1], "stop").ends_with("\" --hook droid:stop"));
+        assert!(command_for(&AGENTS[2], "prompt").ends_with("\" --hook gemini:prompt"));
+        assert!(is_ours(r#""C:/T/track.exe" --hook gemini:prompt"#));
     }
 }
 

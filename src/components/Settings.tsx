@@ -2,7 +2,8 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, ChevronDown, Download, Minus, Plus, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, on, type CodexStatus, type HolsterStatus, type HookStatus, type MenuStatus, type Settings as SettingsT } from "../lib/api";
+import { AGENTS } from "../lib/agents";
+import { api, on, type CodexStatus, type HookAgent, type HolsterStatus, type HookStatus, type MenuStatus, type Settings as SettingsT } from "../lib/api";
 import { spring } from "../lib/motion";
 import { ACTIONS, accelerator, shortcutFor, type ActionId } from "../lib/shortcuts";
 import { playSound } from "../lib/sounds";
@@ -131,6 +132,15 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
               onChange={(v) => void update({ scrollback: Number(v) })}
             />
           </Row>
+          <Row
+            label="Restore output after restart"
+            hint="Terminals reopened with Track show what they printed before, colors and all, with the new shell right below. Saved in Track's data folder, so anything printed (secrets too) is kept on disk"
+          >
+            <span className="row-with-tag">
+              <span className="beta-tag">Beta</span>
+              <Toggle label="Restore output after restart" on={s.restoreOutput} onChange={(restoreOutput) => void update({ restoreOutput })} />
+            </span>
+          </Row>
           <Row label="Follow folders" hint="pwsh, cmd and Git Bash report where they are, so headers show it and terminals reopen there">
             <Toggle label="Follow folders" on={s.shellIntegration} onChange={(shellIntegration) => void update({ shellIntegration })} />
           </Row>
@@ -163,9 +173,14 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
         </Group>
 
         <Group title="AI agents">
-          <ClaudeHookRow />
+          <HookRow agent="claude" />
           <CodexRow />
-          <Row label="Reopen chats" hint="When Track reopens, a terminal that was in a Claude Code or Codex chat picks it up where it was">
+          <HookRow agent="droid" />
+          <HookRow agent="gemini" />
+          <Row
+            label="Reopen chats"
+            hint="When Track reopens, a terminal that was in an AI chat picks it up: the exact chat for the CLIs above, the latest chat in that folder for OpenCode, Pi and Antigravity CLI"
+          >
             <Toggle label="Reopen chats" on={s.resumeChats} onChange={(resumeChats) => void update({ resumeChats })} />
           </Row>
           {s.resumeChats && (
@@ -341,12 +356,14 @@ function ShellSelect({ value, onChange }: { value: string; onChange: (id: string
   );
 }
 
-function ClaudeHookRow() {
+/** Installs Track's hook into a CLI that has Claude Code-style hooks. */
+function HookRow({ agent }: { agent: HookAgent }) {
+  const name = AGENTS[agent].name;
   const [st, setSt] = useState<HookStatus | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    api.hookStatus().then(setSt);
-  }, []);
+    api.hookStatus(agent).then(setSt);
+  }, [agent]);
   const act = async (f: () => Promise<HookStatus>) => {
     setBusy(true);
     try {
@@ -360,25 +377,27 @@ function ClaudeHookRow() {
   const on = st?.state === "on";
   const hint =
     st?.state === "error"
-      ? st.message ?? "Couldn't read Claude Code's settings"
+      ? st.message ?? `Couldn't read ${name}'s settings`
       : on
-        ? "Claude Code tells Track when it's working, waiting for you or done, and which chat is open"
+        ? `${name} tells Track when it's working, waiting for you or done, and which chat is open`
         : st?.state === "outdated"
           ? "Installed for another copy of Track. Reinstall to point it here."
-          : "Adds a small hook to Claude Code: Track then knows when Claude waits for you, and can reopen its chats";
+          : st?.state === "missing" && agent !== "claude"
+            ? `${name} doesn't look set up on this PC yet (no ${st.path.replace(/[\\/][^\\/]+$/, "")})`
+            : `Adds a small hook to ${name}: Track then knows when it waits for you, and reopens the exact chat`;
   return (
-    <Row label="Claude Code" hint={hint}>
+    <Row label={name} hint={hint}>
       {on ? (
         <div className="hook-on">
           <span className="hook-badge">
             <Check size={12} strokeWidth={2.6} /> Connected
           </span>
-          <Button variant="ghost" disabled={busy} onClick={() => void act(api.hookRemove)}>
+          <Button variant="ghost" disabled={busy} onClick={() => void act(() => api.hookRemove(agent))}>
             Remove
           </Button>
         </div>
       ) : (
-        <Button variant="default" disabled={busy || st?.state === "error"} onClick={() => void act(api.hookInstall)}>
+        <Button variant="default" disabled={busy || st?.state === "error"} onClick={() => void act(() => api.hookInstall(agent))}>
           {st?.state === "outdated" ? "Reinstall hook" : "Install hook"}
         </Button>
       )}

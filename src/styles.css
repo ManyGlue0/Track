@@ -1862,6 +1862,20 @@ textarea:focus-visible {
 .row-hint-error {
   color: var(--danger);
 }
+.row-with-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.beta-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
 .spin {
   animation: spin 0.9s linear infinite;
 }
