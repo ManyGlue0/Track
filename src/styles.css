@@ -271,11 +271,15 @@ textarea:focus-visible {
 .tab.active:hover {
   background: transparent;
 }
+/* Every tab's content sits above every pill: the pill slides from the old tab
+   to the new one, and must pass under the tabs in between, not over them. */
 .tab > *:not(.tab-pill) {
   position: relative;
+  z-index: 1;
 }
 .tab-pill {
   position: absolute;
+  z-index: 0;
   inset: 0;
   border-radius: 9px;
   background: var(--surface-strong);
@@ -452,6 +456,10 @@ textarea:focus-visible {
 .archive-menu {
   max-height: min(70vh, 520px);
   overflow-y: auto;
+}
+/* A long list scrolls; its rows keep their height instead of squeezing. */
+.archive-menu > * {
+  flex-shrink: 0;
 }
 .archive-empty {
   padding: 6px 10px 10px;

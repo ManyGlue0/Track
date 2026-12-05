@@ -58,8 +58,8 @@ pub async fn install(app: &AppHandle, pending: &Pending) -> Result<(), String> {
     };
     let mut downloaded: u64 = 0;
     let progress = app.clone();
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk, total| {
                 downloaded += chunk as u64;
                 let _ = progress.emit("update-progress", json!({ "downloaded": downloaded, "total": total }));
@@ -67,5 +67,10 @@ pub async fn install(app: &AppHandle, pending: &Pending) -> Result<(), String> {
             || {},
         )
         .await
-        .map_err(|e| format!("The update didn't install ({e})"))
+        .map_err(|e| format!("The update didn't install ({e})"))?;
+    // Installing ends the shells: what they show is saved first, as on Quit.
+    if let Some(core) = app.try_state::<Arc<Core>>().map(|c| c.inner().clone()) {
+        let _ = tauri::async_runtime::spawn_blocking(move || core.ptys.flush_output()).await;
+    }
+    update.install(bytes).map_err(|e| format!("The update didn't install ({e})"))
 }

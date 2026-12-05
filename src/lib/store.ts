@@ -538,8 +538,9 @@ function removeScreen(id: string, archive: boolean) {
   useStore.setState({ ws: { ...ws, screens, activeScreen: active, terms, archived }, runtime, popped: null });
 }
 
+/** `keep`: archived, so what it shows is saved for when it comes back. */
 function endTerminal(id: string, keep = false) {
-  void api.ptyKill(id, keep);
+  void api.ptyKill(id, keep, keep ? (terms?.serializeOutput(id) ?? null) : null);
   terms?.dispose(id);
 }
 

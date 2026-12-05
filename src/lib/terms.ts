@@ -8,9 +8,11 @@ import { Channel } from "@tauri-apps/api/core";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { resumeLine } from "./agents";
+import { listen } from "@tauri-apps/api/event";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { SerializeAddon } from "@xterm/addon-serialize";
+import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ITerminalOptions } from "@xterm/xterm";
@@ -23,6 +25,9 @@ interface Entry {
   term: Terminal;
   fit: FitAddon;
   search: SearchAddon;
+  serialize: SerializeAddon;
+  /** Printed something since its output was last saved. */
+  dirty: boolean;
   host: HTMLDivElement;
   webgl: WebglAddon | null;
   /** WebGL failed for this terminal; stay on the DOM renderer. */
@@ -88,10 +93,13 @@ function ensure(id: string): Entry {
   const term = new Terminal({ ...options(useStore.getState().settings), fontSize: sizeFor(id) });
   const fit = new FitAddon();
   const search = new SearchAddon({ highlightLimit: 2000 });
+  const serialize = new SerializeAddon();
   term.loadAddon(fit);
   term.loadAddon(search);
-  term.loadAddon(new Unicode11Addon());
-  term.unicode.activeVersion = "11";
+  term.loadAddon(serialize);
+  // Emoji as one character each, like Windows Terminal: a heart with its
+  // emoji selector, a skin tone, a family joined by ZWJ take two cells.
+  term.loadAddon(new UnicodeGraphemesAddon());
   term.loadAddon(
     new WebLinksAddon((event, uri) => {
       // Like an editor: Ctrl+click opens, a plain click stays a click.
@@ -105,6 +113,8 @@ function ensure(id: string): Entry {
     term,
     fit,
     search,
+    serialize,
+    dirty: false,
     host,
     webgl: null,
     noWebgl: false,
@@ -113,8 +123,24 @@ function ensure(id: string): Entry {
     resizeTimer: 0,
     ptySize: { cols: 0, rows: 0 },
   };
-  term.onData((data) => void api.ptyWrite(id, data));
+  // A key event carries one UTF-16 unit, so an emoji typed as Unicode keys
+  // arrives in two halves. Half an emoji isn't valid text on its way to the
+  // shell (it would be dropped): the first half waits for the second.
+  let half = "";
+  term.onData((data) => {
+    data = half + data;
+    half = "";
+    const last = data.charCodeAt(data.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+      half = data.slice(-1);
+      data = data.slice(0, -1);
+    }
+    if (data) void api.ptyWrite(id, data);
+  });
   term.onResize(({ cols, rows }) => schedulePtyResize(entry, cols, rows));
+  term.onWriteParsed(() => {
+    entry.dirty = true;
+  });
   term.onSelectionChange(() => {
     if (useStore.getState().settings?.copyOnSelect && term.hasSelection()) void writeText(term.getSelection());
   });
@@ -267,6 +293,54 @@ export function dispose(id: string) {
   // Coming back (an archived screen restored) shows its saved output again.
   shown.delete(id);
 }
+
+// ---- saved output ------------------------------------------------------------------------
+
+/** What terminal `id` shows (scrollback and screen, colors included), to be
+ *  shown again when Track reopens it. Not while a full-screen program is up:
+ *  the shell's own screen underneath is what comes back. Null when its shell
+ *  hasn't run since Track opened, so whatever was saved before stays. */
+export function serializeOutput(id: string): string | null {
+  const e = entries.get(id);
+  if (!e?.started) return null;
+  e.dirty = false;
+  return withoutBlankBottom(
+    e.serialize.serialize({ scrollback: e.term.options.scrollback, excludeAltBuffer: true, excludeModes: true }),
+  );
+}
+
+/** The serialized screen ends with its empty rows and a jump back up to the
+ *  cursor. Shown in a shorter terminal, those rows would push the last lines
+ *  out of view: only the rows down to the cursor are kept. */
+export function withoutBlankBottom(s: string): string {
+  const m = /((?:\r\n)+)(?:\x1b\[(\d+)A)?(?:\x1b\[\d+C)?$/.exec(s);
+  if (!m) return s;
+  const rows = m[1].length / 2;
+  const up = Number(m[2] ?? 0);
+  if (up > rows) return s;
+  return s.slice(0, m.index) + "\r\n".repeat(rows - up);
+}
+
+/** Saves the output of the terminals that printed since (`all`: every one). */
+async function saveOutputs(all: boolean) {
+  if (!useStore.getState().settings?.restoreOutput) return;
+  const saves: Promise<void>[] = [];
+  for (const e of entries.values()) {
+    if (!all && !e.dirty) continue;
+    const data = serializeOutput(e.id);
+    if (data) saves.push(api.ptySaveOutput(e.id, data).catch(() => {}));
+  }
+  await Promise.all(saves);
+}
+
+/** How often output is saved, for when Track doesn't get to quit (a crash, a reboot). */
+const SAVE_EVERY_MS = 30_000;
+window.setInterval(() => void saveOutputs(false), SAVE_EVERY_MS);
+// Quitting or updating: Track waits for this before ending the shells.
+void listen("save-output", async () => {
+  await saveOutputs(true);
+  await api.ptyOutputSaved();
+});
 
 export function focus(id: string) {
   const e = entries.get(id);

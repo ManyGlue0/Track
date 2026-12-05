@@ -87,10 +87,24 @@ pub async fn pty_resize(core: CoreState<'_>, id: String, cols: u16, rows: u16) -
 }
 
 #[tauri::command]
-pub async fn pty_kill(core: CoreState<'_>, id: String, keep: Option<bool>) -> Result<(), String> {
+pub async fn pty_kill(core: CoreState<'_>, id: String, keep: Option<bool>, output: Option<String>) -> Result<(), String> {
     let ptys = core.ptys.clone();
     // Closing a console can block for a moment while its processes wind down.
-    std::thread::spawn(move || ptys.kill(&id, keep.unwrap_or(false)));
+    std::thread::spawn(move || ptys.kill(&id, keep.unwrap_or(false), output.as_deref()));
+    Ok(())
+}
+
+/// What a terminal shows, serialized by xterm, saved for the next time Track opens it.
+#[tauri::command]
+pub async fn pty_save_output(core: CoreState<'_>, id: String, data: String) -> Result<(), String> {
+    core.ptys.save_output(&id, &data);
+    Ok(())
+}
+
+/// The UI saved every terminal's output (asked by `save-output` before quitting).
+#[tauri::command]
+pub async fn pty_output_saved(core: CoreState<'_>) -> Result<(), String> {
+    core.ptys.output_flushed();
     Ok(())
 }
 

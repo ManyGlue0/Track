@@ -24,14 +24,13 @@ use crate::scan::{ScanEvent, Scanner};
 use crate::settings::Prefs;
 use crate::shells::{self, Shells};
 
-/// Output kept per terminal for reattaching after a reload.
-/// Output kept per terminal: replayed when the UI reloads, and saved to disk
-/// so a terminal reopened with Track shows what it printed before. Around
-/// ten thousand colored lines; xterm's own scrollback trims what's beyond.
+/// Output kept per terminal, replayed when the UI reloads. What a terminal
+/// shows after Track restarts is saved by the UI instead (its rendered
+/// buffer, see `save_output`): a raw stream only replays right at the size
+/// it was printed at.
 const REPLAY_CAP: usize = 2 * 1024 * 1024;
-/// How often printed output is saved, for when Track doesn't get to quit
-/// (a crash, a reboot): every this many agent polls.
-const SAVE_EVERY: u32 = 20;
+/// How long quitting waits for the UI to save what the terminals show.
+const FLUSH_WAIT: Duration = Duration::from_secs(2);
 /// A hook report makes the scanner's bell/notify redundant for a moment
 /// (Claude Code may ring the bell for the same event).
 const HOOK_SHADOW: Duration = Duration::from_secs(3);
@@ -102,8 +101,6 @@ impl Console for LocalConsole {
 struct Out {
     replay: Vec<u8>,
     sink: Option<Channel<InvokeResponseBody>>,
-    /// Printed something since it was last saved.
-    dirty: bool,
 }
 
 struct Session {
@@ -118,6 +115,8 @@ struct Session {
     startup: Mutex<Option<(String, Option<AgentSession>)>>,
     /// The AI CLI last seen running in this terminal (see `watch_agents`).
     cli_seen: Mutex<Option<&'static str>>,
+    /// Closed for good: its saved output is gone and must not come back.
+    forgotten: AtomicBool,
 }
 
 impl Session {
@@ -133,7 +132,6 @@ impl Session {
     fn output(&self, chunk: &[u8]) {
         let mut out = self.out.lock().unwrap();
         out.replay.extend_from_slice(chunk);
-        out.dirty = true;
         if out.replay.len() > REPLAY_CAP + REPLAY_CAP / 4 {
             let cut = out.replay.len() - REPLAY_CAP;
             // Start the replay on a line boundary so it doesn't begin mid-sequence.
@@ -198,6 +196,8 @@ pub struct Ptys {
     focused: Mutex<Option<String>>,
     /// Track is quitting: agents ending now are being closed by us, not by the user.
     shutting_down: AtomicBool,
+    /// Waiting for the UI to save every terminal's output (see `flush_output`).
+    flushed: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 /// How often terminals are checked for a running AI CLI.
@@ -216,16 +216,12 @@ impl Ptys {
             sessions: Mutex::new(HashMap::new()),
             focused: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
+            flushed: Mutex::new(None),
         });
         let weak = Arc::downgrade(&me);
         std::thread::spawn(move || {
-            let mut tick = 0u32;
             while let Some(ptys) = weak.upgrade() {
                 ptys.watch_agents();
-                tick += 1;
-                if tick % SAVE_EVERY == 0 {
-                    ptys.save_all(true);
-                }
                 drop(ptys);
                 std::thread::sleep(AGENT_POLL);
             }
@@ -285,40 +281,47 @@ impl Ptys {
         self.app.path().app_data_dir().ok().map(|d| d.join("scrollback").join(format!("{id}.vt")))
     }
 
-    /// Writes a terminal's output to disk (while restoring output is on).
-    fn save_output(&self, id: &str, s: &Session) {
-        if !self.prefs.get().restore_output {
+    /// Saves what a terminal shows (its scrollback and screen, serialized by
+    /// the UI) for the next time Track opens it, while restoring output is on.
+    pub fn save_output(&self, id: &str, data: &str) {
+        if !self.prefs.get().restore_output || data.is_empty() {
             return;
+        }
+        // Only for a terminal that's still here: a save can arrive just after
+        // the terminal was closed, and must not bring its output back.
+        match self.get(id) {
+            Some(s) if !s.forgotten.load(Ordering::SeqCst) => {}
+            _ => return,
         }
         let Some(path) = self.output_file(id) else { return };
-        let bytes = {
-            let mut out = s.out.lock().unwrap();
-            out.dirty = false;
-            out.replay.clone()
-        };
-        if bytes.is_empty() {
-            return;
-        }
         let tmp = path.with_extension("vt.tmp");
         let ok = path.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())
-            && std::fs::write(&tmp, &bytes).is_ok()
+            && std::fs::write(&tmp, data.as_bytes()).is_ok()
             && std::fs::rename(&tmp, &path).is_ok();
         if !ok {
             let _ = std::fs::remove_file(&tmp);
         }
     }
 
-    /// Saves every terminal's output (`only_changed`: those that printed since).
-    pub fn save_all(&self, only_changed: bool) {
-        let all: Vec<(String, Arc<Session>)> = self.sessions.lock().unwrap().iter().map(|(k, s)| (k.clone(), s.clone())).collect();
-        for (id, s) in all {
-            // Ended ones were saved (or forgotten) when they were closed.
-            if s.info.lock().unwrap().exit_code.is_some() {
-                continue;
-            }
-            if !only_changed || s.out.lock().unwrap().dirty {
-                self.save_output(&id, &s);
-            }
+    /// Asks the UI to save every terminal's output and waits until it has
+    /// (or `FLUSH_WAIT` passed). Call it off the main thread: the UI's
+    /// answer is handled there.
+    pub fn flush_output(&self) {
+        if !self.prefs.get().restore_output || self.sessions.lock().unwrap().is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.flushed.lock().unwrap() = Some(tx);
+        if self.app.emit("save-output", ()).is_ok() {
+            let _ = rx.recv_timeout(FLUSH_WAIT);
+        }
+        self.flushed.lock().unwrap().take();
+    }
+
+    /// The UI saved every terminal's output.
+    pub fn output_flushed(&self) {
+        if let Some(tx) = self.flushed.lock().unwrap().take() {
+            let _ = tx.send(());
         }
     }
 
@@ -335,9 +338,9 @@ impl Ptys {
         }
     }
 
-    /// What a terminal printed last time, ready to show again: without its
-    /// unfinished last line (the old prompt, which the new shell draws again)
-    /// and leaving any full-screen program it was in.
+    /// What a terminal showed last time, ready to show again: without its
+    /// last line (the old prompt, which the new shell draws again) and
+    /// leaving any full-screen program it was in.
     fn saved_output(&self, id: &str) -> Vec<u8> {
         let Some(bytes) = self.output_file(id).and_then(|p| std::fs::read(p).ok()) else { return Vec::new() };
         settle_restored(bytes)
@@ -414,11 +417,12 @@ impl Ptys {
             master: Mutex::new(Some(console)),
             writer: Mutex::new(Some(writer)),
             killer: Mutex::new(killer),
-            out: Mutex::new(Out { replay: restored, sink: Some(sink), dirty: false }),
+            out: Mutex::new(Out { replay: restored, sink: Some(sink) }),
             last_hook: Mutex::new(None),
             last_raise: Mutex::new(None),
             startup: Mutex::new(req.startup.clone().filter(|c| !c.trim().is_empty()).map(|c| (c, req.resume.clone()))),
             cli_seen: Mutex::new(None),
+            forgotten: AtomicBool::new(false),
         });
         self.sessions.lock().unwrap().insert(req.id.clone(), session.clone());
 
@@ -517,11 +521,19 @@ impl Ptys {
 
     /// Ends a terminal. `keep`: it comes back later (an archived screen), so
     /// its output is saved; otherwise its saved output is forgotten.
-    pub fn kill(&self, id: &str, keep: bool) {
-        match (keep, self.get(id)) {
-            (true, Some(s)) => self.save_output(id, &s),
-            (false, _) => self.forget_output(id),
-            _ => {}
+    /// Ends a terminal. `keep`: it's archived, so `output` (what it shows,
+    /// if the UI had it on screen this time) is saved for when it comes back;
+    /// otherwise its saved output goes too.
+    pub fn kill(&self, id: &str, keep: bool, output: Option<&str>) {
+        if keep {
+            if let Some(data) = output {
+                self.save_output(id, data);
+            }
+        } else {
+            if let Some(s) = self.get(id) {
+                s.forgotten.store(true, Ordering::SeqCst);
+            }
+            self.forget_output(id);
         }
         if let Some(s) = self.get(id) {
             let _ = s.killer.lock().unwrap().kill();
@@ -531,7 +543,6 @@ impl Ptys {
     }
 
     pub fn kill_all(&self) {
-        self.save_all(false);
         let all: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in all {
             let _ = s.killer.lock().unwrap().kill();

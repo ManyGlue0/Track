@@ -65,14 +65,22 @@ fn sync_autostart(app: &AppHandle, enabled: bool) {
     let _ = if enabled { al.enable() } else { al.disable() };
 }
 
-/// Quits for real: ends every shell, then the app.
+/// Quits for real: saves what the terminals show, ends every shell, then the app.
 pub fn quit(app: &AppHandle) {
     window::save_bounds(app);
-    if let Some(core) = app.try_state::<Arc<Core>>() {
+    let Some(core) = app.try_state::<Arc<Core>>().map(|c| c.inner().clone()) else {
+        app.exit(0);
+        return;
+    };
+    // The UI saves the terminals' output; its answer arrives on the main
+    // thread, so the wait happens on another one.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        core.ptys.flush_output();
         core.ptys.set_shutting_down();
         core.ptys.kill_all();
-    }
-    app.exit(0);
+        app.exit(0);
+    });
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -107,6 +115,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            // Dev builds only: `track.exe --quit` quits like the tray's Quit
+            // (the test harness can't tell the two tray icons apart).
+            if cfg!(debug_assertions) && args.iter().any(|a| a == "--quit") {
+                quit(app);
+                return;
+            }
             // A second launch: hand its folders ("Open in Track") to this one.
             let folders = explorer::folders_from_args(&args, std::path::Path::new(&cwd));
             window::show(app);
@@ -219,6 +233,8 @@ pub fn run() {
             commands::explorer_remove,
             commands::window_hide,
             commands::app_quit,
+            commands::pty_save_output,
+            commands::pty_output_saved,
             commands::update_check,
             commands::update_install,
         ])

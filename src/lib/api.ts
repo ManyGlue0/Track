@@ -173,7 +173,9 @@ export const api = {
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),
   ptyResize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
   /** `keep`: the terminal comes back later (archived), so its output is kept. */
-  ptyKill: (id: string, keep = false) => invoke<void>("pty_kill", { id, keep }),
+  ptyKill: (id: string, keep = false, output: string | null = null) => invoke<void>("pty_kill", { id, keep, output }),
+  ptySaveOutput: (id: string, data: string) => invoke<void>("pty_save_output", { id, data }),
+  ptyOutputSaved: () => invoke<void>("pty_output_saved"),
   ptyAck: (id: string) => invoke<void>("pty_ack", { id }),
   ptyFocus: (id: string | null) => invoke<void>("pty_focus", { id }),
   ptyBusy: (id: string) => invoke<string | null>("pty_busy", { id }),

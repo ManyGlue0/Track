@@ -94,7 +94,7 @@ Drag tabs to reorder them, double-click one to rename it, middle-click to close 
 - **Drop files** from Explorer onto a terminal to paste their paths.
 - **Text size**: `Ctrl+=` / `Ctrl+-` for all terminals, `Ctrl+scroll` over one terminal for that one alone. Any installed font works (Settings → Look).
 - **Right-click** opens the terminal's menu, or pastes (Settings). Programs that use the mouse, like Claude Code's fullscreen mode, get the right-click themselves; `Shift+right-click` is always Track's.
-- **Output comes back** (Settings → Terminals → *Restore output after restart*, beta, on by default): a terminal reopened with Track shows what it printed before, colors and all, and the new shell continues right below it. Track saves each terminal's output (up to about ten thousand lines) when it quits, when a screen is archived, and every minute in between, so a crash or a reboot keeps it too.
+- **Output comes back** (Settings → Terminals → *Restore output after restart*, beta, on by default): a terminal reopened with Track shows what it printed before, colors and all, and the new shell continues right below it. Track saves what each terminal shows, as you see it (its scrollback, up to the *Scrollback* setting), when it quits or updates, when a screen is archived, and every 30 seconds in between, so a crash or a reboot keeps it too.
 
 ### Administrator terminals
 
@@ -170,8 +170,8 @@ Tauri 2 (Rust) with React, TypeScript and Vite; [xterm.js](https://xtermjs.org) 
 src-tauri/src/
   lib.rs        app setup: window, tray, plugins, commands
   pty.rs        one ConPTY per terminal, owned by the backend so shells outlive the window;
-                output streams to the UI and is kept (2 MB) for replay after a reload,
-                and saved to scrollback\ so reopened terminals show it again
+                output streams to the UI and is kept (2 MB) for replay after a reload;
+                what the UI shows is saved to scrollback\ so reopened terminals show it again
   elevated.rs   administrator terminals: the elevated helper and its named-pipe protocol
   scan.rs       a small VT scanner for bells, notifications, titles, folders and progress
   shells.rs     shell detection, a fresh environment per terminal, folder reporting
@@ -182,7 +182,8 @@ src-tauri/src/
   update.rs     checking for and installing updates from GitHub Releases
   window.rs     the frameless acrylic window, focus and placement
 src/lib/terms.ts    the xterm registry: terminals live outside React, so switching
-                    screens or moving one never redraws from scratch
+                    screens or moving one never redraws from scratch; it also
+                    serializes each terminal's buffer for "Restore output"
 src/lib/layout.ts   the grid       src/lib/drag.ts   carrying terminals
 shell-ext/          the Explorer command DLL
 ```
