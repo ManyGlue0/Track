@@ -248,7 +248,7 @@ function ArchiveButton() {
         {/* 16 px: whole-pixel centered in the 30x28 inside the border. */}
         <Archive size={16} />
       </button>
-      <Popover anchor={menu} onClose={() => setMenu(null)} width={290}>
+      <Popover anchor={menu} onClose={() => setMenu(null)} width={290} className="archive-pop">
         <div className="menu archive-menu">
           <MenuLabel>Archived screens</MenuLabel>
           {archived.length === 0 ? (

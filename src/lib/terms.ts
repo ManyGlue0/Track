@@ -194,6 +194,7 @@ export function attach(id: string, slot: HTMLElement) {
     e.term.open(e.host);
     e.opened = true;
     e.term.textarea?.addEventListener("focus", () => useStore.getState().setFocused(id));
+    keepImeBoxEmpty(e.term.textarea!);
   }
   enableWebgl(e);
   requestAnimationFrame(() => {
@@ -204,6 +205,26 @@ export function attach(id: string, slot: HTMLElement) {
     // gets the keyboard as soon as it's on screen.
     const st = useStore.getState();
     if (st.focused === id && !st.sheet && !st.settingsOpen && !st.folderRequest) e.term.focus();
+  });
+}
+
+/** The emoji panel (Win + .) and other IMEs type into xterm's hidden
+ *  textarea, and xterm sends what a composition added by reading from where
+ *  the text ended before it. The panel inserts at the caret instead, which
+ *  sits at the start once anything is in there: xterm then sent the wrong
+ *  emoji, or one picked before. Emptied after each composition, the box only
+ *  ever holds the one being picked. */
+function keepImeBoxEmpty(box: HTMLTextAreaElement) {
+  let composing = false;
+  box.addEventListener("compositionstart", () => {
+    composing = true;
+  });
+  box.addEventListener("compositionend", () => {
+    composing = false;
+    // After xterm's own zero-delay read of the box.
+    setTimeout(() => {
+      if (!composing) box.value = "";
+    }, 0);
   });
 }
 

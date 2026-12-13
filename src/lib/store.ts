@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { api, isAgentTool, type AgentSession, type DeepPartial, type Settings, type ShellInfo, type TermInfo } from "./api";
 import { MAX_TERMINALS } from "./layout";
-import { isColorKey, type ColorKey } from "./palette";
+import { isTintColor, type TintColor } from "./palette";
 import type { TermDrag } from "./drag";
 import { DEFAULT_SOUND } from "./sounds";
 
@@ -11,7 +11,7 @@ import { DEFAULT_SOUND } from "./sounds";
 export interface Screen {
   id: string;
   name: string;
-  color: ColorKey | null;
+  color: TintColor | null;
   /** "chime" | "custom:<id>" | "none" */
   sound: string;
   volume: number;
@@ -27,7 +27,7 @@ export interface TermMeta {
   id: string;
   /** What the user called it; empty means "use the program's title". */
   name: string;
-  color: ColorKey | null;
+  color: TintColor | null;
   shell: string;
   /** Last known folder: where it reopens after a restart. */
   cwd: string;
@@ -100,7 +100,7 @@ function sanitizeTerm(id: string, t: Partial<TermMeta>): TermMeta {
   return {
     id,
     name: typeof t.name === "string" ? t.name : "",
-    color: isColorKey(t.color) ? t.color : null,
+    color: isTintColor(t.color) ? t.color : null,
     shell: typeof t.shell === "string" ? t.shell : "",
     cwd: typeof t.cwd === "string" ? t.cwd : "",
     fontSize: typeof t.fontSize === "number" ? Math.max(8, Math.min(32, t.fontSize)) : null,
@@ -117,7 +117,7 @@ function sanitizeScreen(s: Partial<Screen> & { id: string }, has: (t: string) =>
   return {
     id: s.id,
     name: typeof s.name === "string" && s.name.trim() ? s.name : "Screen",
-    color: isColorKey(s.color) ? s.color : null,
+    color: isTintColor(s.color) ? s.color : null,
     sound: typeof s.sound === "string" ? s.sound : DEFAULT_SOUND,
     volume: typeof s.volume === "number" ? Math.max(0, Math.min(1, s.volume)) : 0.8,
     cwd: typeof s.cwd === "string" && s.cwd ? s.cwd : null,

@@ -4,7 +4,7 @@ import { CornerDownLeft, FolderGit2, FolderOpen, GitBranch, Music, Play, Plus, S
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type CustomSound } from "../lib/api";
 import { spring } from "../lib/motion";
-import { colorVars, type ColorKey } from "../lib/palette";
+import { colorVars, type TintColor } from "../lib/palette";
 import { BUILTIN, DEFAULT_SOUND, forgetCustom, playSound } from "../lib/sounds";
 import { useDark, useStore, type Screen, type SheetState } from "../lib/store";
 import { ColorSwatches, IconButton, Modal, Slider } from "./ui";
@@ -30,7 +30,7 @@ function SheetBody({ sheet }: { sheet: NonNullable<SheetState> }) {
   const count = useStore((s) => s.ws.screens.length);
   const dark = useDark();
   const [name, setName] = useState(editing?.name ?? "");
-  const [color, setColor] = useState<ColorKey | null>(editing?.color ?? null);
+  const [color, setColor] = useState<TintColor | null>(editing?.color ?? null);
   const [sound, setSound] = useState(editing?.sound ?? DEFAULT_SOUND);
   const [volume, setVolume] = useState(editing?.volume ?? 0.8);
   const [cwd, setCwd] = useState<string | null>(editing?.cwd ?? null);
@@ -102,7 +102,7 @@ function SheetBody({ sheet }: { sheet: NonNullable<SheetState> }) {
 
       <section className="sheet-field">
         <div className="field-label">Color</div>
-        <ColorSwatches allowNone layoutId="sheet-swatch" value={color} onChange={(c) => setColor(c as ColorKey | null)} />
+        <ColorSwatches allowNone layoutId="sheet-swatch" value={color} onChange={(c) => setColor(c as TintColor | null)} />
       </section>
 
       <section className="sheet-field">

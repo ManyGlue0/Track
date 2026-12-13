@@ -33,7 +33,7 @@ Track is for the days when you have a dev server, a build, a couple of AI agents
 
 ## Highlights
 
-- **Screens are tabs.** Each has a name, a pastel color, a folder its terminals start in, a notification sound and, if you want, a command every new terminal there runs first (`claude`, `npm run dev`…).
+- **Screens are tabs.** Each has a name, a pastel color (or one you pick yourself), a folder its terminals start in, a notification sound and, if you want, a command every new terminal there runs first (`claude`, `npm run dev`…).
 - **1 to 16 terminals per screen**, in a grid that always fits: no holes, no overlapping, and a spring when terminals come and go.
 - **Real shells.** PowerShell 7, Windows PowerShell, cmd, Git Bash and WSL, detected at start. Right-click a shell in the **+ Terminal** menu to run it as administrator.
 - **Knows when you're needed.** Bells, OSC 9 / 777 notifications and the Claude Code, Droid and Gemini CLI hooks ring the terminal, put a bell on its tab and play the screen's sound. A spinner on the tab shows an agent at work.
@@ -79,7 +79,7 @@ To update, open **Settings → Updates** and press **Check**. Track downloads th
 
 ### Screens
 
-The **+** after the tabs opens the new-screen sheet: name, color, the folder its terminals start in (Track's own folder picker, with your recent folders, git projects next to them, places and drives), an optional command each new terminal runs, and a sound. `Ctrl+Shift+T` makes a quick one. The **⌄** next to it lists every screen, which helps once there are more tabs than fit. When they don't fit, the tab bar scrolls (the ‹ › arrows or the mouse wheel); tabs never squeeze their names.
+The **+** after the tabs opens the new-screen sheet: name, color (ten pastels, or the rainbow swatch for any color you like: Track makes the soft shades from it, for light and dark mode), the folder its terminals start in (Track's own folder picker, with your recent folders, git projects next to them, places and drives), an optional command each new terminal runs, and a sound. `Ctrl+Shift+T` makes a quick one. The **⌄** next to it lists every screen, which helps once there are more tabs than fit. When they don't fit, the tab bar scrolls (the ‹ › arrows or the mouse wheel); tabs never squeeze their names.
 
 Drag tabs to reorder them, double-click one to rename it, middle-click to close it. `Ctrl+Shift+E` edits the current screen.
 

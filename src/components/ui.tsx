@@ -3,7 +3,8 @@ import { Check, Ban } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { spring } from "../lib/motion";
-import { COLOR_KEYS, COLOR_NAMES, swatch } from "../lib/palette";
+import { COLOR_KEYS, COLOR_NAMES, isCustomColor, swatch } from "../lib/palette";
+import { ColorPicker } from "./ColorPicker";
 import { keycaps } from "../lib/shortcuts";
 import { useDark, useEscape, useStore } from "../lib/store";
 
@@ -261,7 +262,8 @@ export function StatusDot({ color, size = 7 }: { color: string; size?: number })
   return <span className="status-dot" style={{ background: color, width: size, height: size }} />;
 }
 
-/** The ten pastels, plus "none" when `allowNone`. */
+/** The ten pastels, plus "none" when `allowNone`, and a custom color of
+ *  your own (the last swatch opens a picker). */
 export function ColorSwatches({
   value,
   onChange,
@@ -274,6 +276,12 @@ export function ColorSwatches({
   layoutId?: string;
 }) {
   const dark = useDark();
+  const [picking, setPicking] = useState<Anchor | null>(null);
+  const customBtn = useRef<HTMLButtonElement>(null);
+  const custom = isCustomColor(value) ? value : null;
+  const cs = custom ? swatch(custom, dark)! : null;
+  // The picker starts from the custom color, else from the color chosen now.
+  const start = custom ?? swatch(value, dark)?.strong ?? "#5797DE";
   return (
     <div className={`swatches ${allowNone ? "with-none" : ""}`}>
       {allowNone && (
@@ -308,6 +316,22 @@ export function ColorSwatches({
           </motion.button>
         );
       })}
+      <motion.button
+        ref={customBtn}
+        title="Custom color"
+        aria-label="Custom color"
+        className={`swatch custom ${cs ? "on" : "rainbow"}`}
+        style={cs ? { background: cs.bg, borderColor: cs.strong } : undefined}
+        whileHover={{ scale: 1.12 }}
+        whileTap={{ scale: 0.92 }}
+        transition={spring}
+        onClick={() => setPicking(picking ? null : anchorFrom(customBtn.current!))}
+      >
+        {cs && <motion.span layoutId={layoutId} className="swatch-ring" style={{ borderColor: cs.strong }} transition={spring} />}
+      </motion.button>
+      <Popover anchor={picking} onClose={() => setPicking(null)} width={224}>
+        <ColorPicker value={start} onChange={onChange} onDone={() => setPicking(null)} />
+      </Popover>
     </div>
   );
 }

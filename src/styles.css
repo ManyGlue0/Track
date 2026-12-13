@@ -453,16 +453,30 @@ textarea:focus-visible {
   box-shadow: 0 0 0 3px var(--focus);
   transform: scale(1.08);
 }
+/* The list scrolls edge to edge, cut by the panel's rounded border, with the
+   scrollbar's width kept free on both sides: rows sit as far from the left
+   edge as from the right one (and the last one as far from the bottom), and
+   the thumb runs in the middle of the right margin, clear of the corners. */
+.popover.archive-pop {
+  padding: 0;
+  overflow: hidden;
+}
 .archive-menu {
   max-height: min(70vh, 520px);
   overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+  padding: 5px 0 10px;
+}
+.archive-menu::-webkit-scrollbar-track {
+  /* With the thumb's own 3px edge, it stops 10px from the top and bottom. */
+  margin: 7px 0;
 }
 /* A long list scrolls; its rows keep their height instead of squeezing. */
 .archive-menu > * {
   flex-shrink: 0;
 }
 .archive-empty {
-  padding: 6px 10px 10px;
+  padding: 6px 10px 0;
   font-size: 12px;
   line-height: 1.45;
   color: var(--text-3);
@@ -1231,11 +1245,100 @@ textarea:focus-visible {
 
 .swatches {
   display: grid;
-  grid-template-columns: repeat(10, 18px);
+  grid-template-columns: repeat(11, 18px);
   gap: 8px;
 }
 .swatches.with-none {
-  grid-template-columns: repeat(11, 18px);
+  grid-template-columns: repeat(12, 18px);
+}
+/* The custom color's swatch: a soft rainbow until you pick one. */
+.swatch.custom.rainbow {
+  border-color: transparent;
+  background: conic-gradient(from 200deg, #f29ab1, #f3ba7f, #eaca68, #a8c394, #7ad6af, #89bcf2, #b2a2f5, #d19ee1, #f29ab1) border-box;
+}
+
+/* ---- color picker ---- */
+.color-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 5px;
+}
+.color-picker-sv {
+  position: relative;
+  height: 136px;
+  border-radius: 8px;
+  cursor: crosshair;
+  touch-action: none;
+  background:
+    linear-gradient(to top, #000, transparent),
+    linear-gradient(to right, #fff, transparent),
+    hsl(var(--hue) 100% 50%);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+.color-picker-sv-thumb,
+.color-picker-hue-thumb {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.35);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.color-picker-hue {
+  position: relative;
+  height: 12px;
+  margin: 0 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  touch-action: none;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+}
+.color-picker-hue::before {
+  /* The bar's ends reach under the thumb's edge, so the whole bar stays grabbable. */
+  content: "";
+  position: absolute;
+  inset: -4px -7px;
+}
+.color-picker-hue-thumb {
+  top: 50%;
+}
+.color-picker-hex {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: text;
+}
+.color-picker-hex-dot {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15);
+}
+.color-picker-hex-hash {
+  color: var(--text-3);
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+}
+.color-picker-hex input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  outline: none;
+  color: var(--text);
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  letter-spacing: 0.04em;
 }
 .swatch {
   position: relative;
