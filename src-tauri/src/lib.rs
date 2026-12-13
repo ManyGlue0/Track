@@ -134,6 +134,10 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            // Dev builds: `--quit` with no Track running has nothing to quit.
+            if cfg!(debug_assertions) && std::env::args().any(|a| a == "--quit") {
+                std::process::exit(0);
+            }
             let handle = app.handle().clone();
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -157,6 +161,25 @@ pub fn run() {
             });
             app.manage(core.clone());
             app.manage(update::Pending::default());
+
+            // The main window (configured in tauri.conf.json) is built here so
+            // the webview's permission requests get an answer: the terminals
+            // read the chosen font's ligatures from the system (Local Font
+            // Access), which would otherwise ask with a browser prompt.
+            let main_config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .expect("main window config");
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &main_config)?
+                .on_permission_request(|_, kind| match kind {
+                    tauri::webview::PermissionKind::LocalFonts => tauri::webview::PermissionResponse::Allow,
+                    _ => tauri::webview::PermissionResponse::Default,
+                })
+                .build()?;
 
             window::install(&handle, &prefs);
             let main = app.get_webview_window("main").expect("main window");
@@ -185,8 +208,9 @@ pub fn run() {
                 std::thread::spawn(move || explorer::refresh_if_registered(&menu_dir));
             }
             sync_autostart(&handle, settings.launch_at_startup);
-            // At sign-in Track waits in the tray; otherwise it opens.
-            if !std::env::args().any(|a| a == "--autostart") {
+            // At sign-in Track waits in the tray; otherwise it opens. Back
+            // from an update, it opens like before, whatever its arguments.
+            if update::just_updated(&data_dir) || !std::env::args().any(|a| a == "--autostart") {
                 window::show(&handle);
             }
             Ok(())

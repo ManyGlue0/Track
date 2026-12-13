@@ -10,6 +10,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { resumeLine } from "./agents";
 import { listen } from "@tauri-apps/api/event";
 import { FitAddon } from "@xterm/addon-fit";
+import { LigaturesAddon } from "@xterm/addon-ligatures";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
@@ -193,8 +194,12 @@ export function attach(id: string, slot: HTMLElement) {
   if (!e.opened) {
     e.term.open(e.host);
     e.opened = true;
+    // A programming font's ligatures (Cascadia Code's => as one arrow): xterm
+    // draws each cell on its own unless told which runs go together. Loaded
+    // before the GPU renderer, which takes the font features from it.
+    e.term.loadAddon(new LigaturesAddon());
     e.term.textarea?.addEventListener("focus", () => useStore.getState().setFocused(id));
-    keepImeBoxEmpty(e.term.textarea!);
+    keepImeBoxEmpty(e.host, e.term.textarea!);
   }
   enableWebgl(e);
   requestAnimationFrame(() => {
@@ -209,13 +214,24 @@ export function attach(id: string, slot: HTMLElement) {
 }
 
 /** The emoji panel (Win + .) and other IMEs type into xterm's hidden
- *  textarea, and xterm sends what a composition added by reading from where
- *  the text ended before it. The panel inserts at the caret instead, which
- *  sits at the start once anything is in there: xterm then sent the wrong
- *  emoji, or one picked before. Emptied after each composition, the box only
- *  ever holds the one being picked. */
-function keepImeBoxEmpty(box: HTMLTextAreaElement) {
+ *  textarea, and xterm works out what they typed by comparing the box before
+ *  and after. Spaces, capitals and dead-key characters also land in the box
+ *  (xterm sends them itself), and the panel replaces whatever is there: from
+ *  "H C " to "🙃", xterm saw a shorter box and sent a Backspace instead of
+ *  the emoji. The box is emptied before every key xterm looks at (outside a
+ *  composition) and after every composition, so it only ever holds what's
+ *  being picked. */
+function keepImeBoxEmpty(host: HTMLElement, box: HTMLTextAreaElement) {
   let composing = false;
+  // Capture on an ancestor: this runs before xterm's own keydown handler
+  // takes its "before" copy of the box.
+  host.addEventListener(
+    "keydown",
+    (e) => {
+      if (!composing && !e.isComposing && e.target === box) box.value = "";
+    },
+    true,
+  );
   box.addEventListener("compositionstart", () => {
     composing = true;
   });

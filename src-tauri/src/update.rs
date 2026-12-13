@@ -4,7 +4,9 @@
 //! `tauri.conf.json`, and runs the installer, which replaces Track and starts
 //! it again. Nothing happens without the user pressing Update.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::json;
@@ -36,6 +38,7 @@ pub async fn check(app: &AppHandle, pending: &Pending) -> Result<Option<Availabl
             if let Some(core) = handle.try_state::<Arc<Core>>() {
                 core.ptys.set_shutting_down();
                 core.ptys.kill_all();
+                mark_updating(&core.data_dir);
             }
             handle.remove_tray_by_id("track");
         })
@@ -47,6 +50,29 @@ pub async fn check(app: &AppHandle, pending: &Pending) -> Result<Option<Availabl
     let available = found.as_ref().map(|u| Available { version: u.version.clone(), notes: u.body.clone() });
     *pending.0.lock().unwrap() = found;
     Ok(available)
+}
+
+/// Left by the version that installs an update, for the one the installer
+/// starts: the installer passes it the old process's arguments, so a Track
+/// that started with Windows (`--autostart`, waiting in the tray) would come
+/// back in the tray, as if you had just signed in.
+const UPDATING: &str = "updating";
+/// A marker older than this is from an update that never restarted Track.
+const UPDATING_FRESH: Duration = Duration::from_secs(10 * 60);
+
+fn mark_updating(data_dir: &Path) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let _ = std::fs::write(data_dir.join(UPDATING), now.to_string());
+}
+
+/// Whether this start is Track coming back from an update (it then opens in
+/// front, however it was started). The marker goes either way.
+pub fn just_updated(data_dir: &Path) -> bool {
+    let path = data_dir.join(UPDATING);
+    let Ok(text) = std::fs::read_to_string(&path) else { return false };
+    let _ = std::fs::remove_file(&path);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    text.trim().parse::<u64>().is_ok_and(|at| now.saturating_sub(at) <= UPDATING_FRESH.as_secs())
 }
 
 /// Downloads the update found by `check`, verifies it and runs its
@@ -73,4 +99,23 @@ pub async fn install(app: &AppHandle, pending: &Pending) -> Result<(), String> {
         let _ = tauri::async_runtime::spawn_blocking(move || core.ptys.flush_output()).await;
     }
     update.install(bytes).map_err(|e| format!("The update didn't install ({e})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_marker_opens_track_once_while_fresh() {
+        let dir = std::env::temp_dir().join(format!("track-updating-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!just_updated(&dir));
+        mark_updating(&dir);
+        assert!(just_updated(&dir));
+        assert!(!just_updated(&dir), "the marker is used once");
+        std::fs::write(dir.join(UPDATING), "1000").unwrap();
+        assert!(!just_updated(&dir), "an old marker doesn't count");
+        assert!(!dir.join(UPDATING).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

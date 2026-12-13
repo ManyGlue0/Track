@@ -92,7 +92,7 @@ Drag tabs to reorder them, double-click one to rename it, middle-click to close 
 - **Focus**: click a terminal to type in it, or switch Settings to *Pop out*, where the focused terminal springs into a large card over the others.
 - **Drag** a terminal by its header to a new spot; the others make room. Drop it on a tab to move it to that screen. `Esc` puts it back.
 - **Drop files** from Explorer onto a terminal to paste their paths.
-- **Text size**: `Ctrl+=` / `Ctrl+-` for all terminals, `Ctrl+scroll` over one terminal for that one alone. Any installed font works (Settings → Look).
+- **Text size**: `Ctrl+=` / `Ctrl+-` for all terminals, `Ctrl+scroll` over one terminal for that one alone. Any installed font works (Settings → Look), ligatures included: with Cascadia Code or Fira Code, `=>` and `!=` show as one arrow and one ≠.
 - **Right-click** opens the terminal's menu, or pastes (Settings). Programs that use the mouse, like Claude Code's fullscreen mode, get the right-click themselves; `Shift+right-click` is always Track's.
 - **Output comes back** (Settings → Terminals → *Restore output after restart*, beta, on by default): a terminal reopened with Track shows what it printed before, colors and all, and the new shell continues right below it. Track saves what each terminal shows, as you see it (its scrollback, up to the *Scrollback* setting), when it quits or updates, when a screen is archived, and every 30 seconds in between, so a crash or a reboot keeps it too.
 

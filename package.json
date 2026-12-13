@@ -1,7 +1,7 @@
 {
   "name": "track",
   "private": true,
-  "version": "0.2.11",
+  "version": "0.2.12",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -21,6 +21,7 @@
     "@tauri-apps/plugin-dialog": "^2.8.1",
     "@tauri-apps/plugin-opener": "^2.7.0",
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-ligatures": "0.10.0",
     "@xterm/addon-search": "^0.16.0",
     "@xterm/addon-serialize": "0.14.0",
     "@xterm/addon-unicode-graphemes": "0.4.0",
