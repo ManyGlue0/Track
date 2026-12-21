@@ -1,11 +1,12 @@
 //! Which AI coding CLI is running in a terminal, read from its shell's process
-//! tree. CLIs that tell Track their chat through a hook (Claude Code, Codex,
-//! Droid, Gemini CLI) are resumed exactly; for the rest, knowing which CLI was
-//! open is enough to continue its latest chat in that folder.
+//! tree, with the flags it was started with. CLIs that tell Track their chat
+//! through a hook (Claude Code, Codex, Droid, Grok Build, Copilot CLI) are
+//! resumed exactly; for the rest, knowing which CLI was open is enough to
+//! continue its latest chat in that folder.
 //!
-//! Native CLIs are known by their exe; Node-based ones (Pi, Gemini CLI, npm
-//! installs of others) run as `node <their package>\…`, so their command line
-//! names the package.
+//! Native CLIs are known by their exe; Node- and Bun-based ones (Pi, Qwen Code,
+//! npm installs of others) run as `node <their package>\…`, so their command
+//! line names the package.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -51,20 +52,29 @@ impl Snapshot {
     }
 }
 
+/// An AI CLI found in a terminal: its `tool` id and the arguments it was
+/// started with (after the exe, or after the script for Node and Bun).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub tool: &'static str,
+    pub args: Vec<String>,
+}
+
 /// The CLI running somewhere under `shell_pid` (the shell's descendants, a few
-/// levels deep: shims like `pi.cmd` → `node`), by its `tool` id.
-pub fn cli_under(snap: &Snapshot, shell_pid: u32) -> Option<&'static str> {
+/// levels deep: shims like `pi.cmd` → `node`).
+pub fn cli_under(snap: &Snapshot, shell_pid: u32) -> Option<Found> {
     let mut level = vec![shell_pid];
     for _ in 0..5 {
         let mut next = Vec::new();
         for pid in level {
             for (child, name) in snap.children(pid) {
                 if let Some(tool) = by_exe(name) {
-                    return Some(tool);
+                    let args = command_line(child).map(|c| split_args(&c).into_iter().skip(1).collect()).unwrap_or_default();
+                    return Some(Found { tool, args });
                 }
                 if name == "node.exe" || name == "bun.exe" {
-                    if let Some(tool) = command_line(child).as_deref().and_then(by_command_line) {
-                        return Some(tool);
+                    if let Some(found) = command_line(child).as_deref().and_then(by_command_line) {
+                        return Some(found);
                     }
                 }
                 next.push(child);
@@ -84,26 +94,136 @@ fn by_exe(name: &str) -> Option<&'static str> {
         "codex" => "codex",
         "droid" => "droid",
         "gemini" => "gemini",
+        // Grok Build also installs itself as `agent`, the Cursor CLI's name.
+        "grok" | "agent" => "grok",
+        "copilot" => "copilot",
         "opencode" => "opencode",
         "agy" => "antigravity",
         "pi" => "pi",
+        "omp" => "omp",
+        "qwen" => "qwen",
+        "kimi" => "kimi",
+        "kilo" | "kilocode" => "kilo",
+        "vibe" => "vibe",
         _ => return None,
     })
 }
 
-/// A Node or Bun command line → the CLI whose package it runs.
-fn by_command_line(cmd: &str) -> Option<&'static str> {
-    let cmd = cmd.to_lowercase().replace('/', "\\");
-    const PACKAGES: [(&str, &str); 7] = [
-        ("\\@mariozechner\\pi-coding-agent\\", "pi"),
-        ("\\@google\\gemini-cli", "gemini"),
-        ("\\@anthropic-ai\\claude-code\\", "claude"),
-        ("\\@openai\\codex\\", "codex"),
-        ("\\opencode-ai\\", "opencode"),
-        ("\\@opencode\\", "opencode"),
-        ("\\node_modules\\droid\\", "droid"),
-    ];
-    PACKAGES.iter().find(|(marker, _)| cmd.contains(marker)).map(|(_, tool)| *tool)
+/// Node or Bun package folder → the CLI it is.
+const PACKAGES: [(&str, &str); 11] = [
+    ("\\@mariozechner\\pi-coding-agent\\", "pi"),
+    ("\\@oh-my-pi\\pi-coding-agent\\", "omp"),
+    ("\\@google\\gemini-cli", "gemini"),
+    ("\\@anthropic-ai\\claude-code\\", "claude"),
+    ("\\@openai\\codex\\", "codex"),
+    ("\\@github\\copilot\\", "copilot"),
+    ("\\@qwen-code\\qwen-code\\", "qwen"),
+    ("\\@kilocode\\cli\\", "kilo"),
+    ("\\opencode-ai\\", "opencode"),
+    ("\\@opencode\\", "opencode"),
+    ("\\node_modules\\droid\\", "droid"),
+];
+
+/// A Node or Bun command line → the CLI whose package it runs, with the
+/// arguments after its script.
+fn by_command_line(cmd: &str) -> Option<Found> {
+    let args = split_args(cmd);
+    let norm = |a: &str| a.to_lowercase().replace('/', "\\");
+    for (i, arg) in args.iter().enumerate().skip(1) {
+        let a = norm(arg);
+        if let Some((_, tool)) = PACKAGES.iter().find(|(marker, _)| a.contains(marker)) {
+            return Some(Found { tool, args: args[i + 1..].to_vec() });
+        }
+    }
+    None
+}
+
+/// A Windows command line split into arguments, by the rules programs built
+/// with the C runtime use (quotes group, `\"` is a quote, `""` inside quotes
+/// is one).
+pub fn split_args(cmd: &str) -> Vec<String> {
+    let chars: Vec<char> = cmd.chars().collect();
+    let (mut args, mut cur, mut quoted, mut started) = (Vec::new(), String::new(), false, false);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            let mut n = 0;
+            while i < chars.len() && chars[i] == '\\' {
+                n += 1;
+                i += 1;
+            }
+            started = true;
+            if chars.get(i) == Some(&'"') {
+                cur.extend(std::iter::repeat_n('\\', n / 2));
+                if n % 2 == 1 {
+                    cur.push('"');
+                    i += 1;
+                }
+            } else {
+                cur.extend(std::iter::repeat_n('\\', n));
+            }
+            continue;
+        }
+        if c == '"' {
+            if quoted && chars.get(i + 1) == Some(&'"') {
+                cur.push('"');
+                i += 2;
+            } else {
+                quoted = !quoted;
+                i += 1;
+            }
+            started = true;
+            continue;
+        }
+        if (c == ' ' || c == '\t') && !quoted {
+            if started {
+                args.push(std::mem::take(&mut cur));
+                started = false;
+            }
+            i += 1;
+            continue;
+        }
+        cur.push(c);
+        started = true;
+        i += 1;
+    }
+    if started {
+        args.push(cur);
+    }
+    args
+}
+
+/// Each CLI with a card in Settings, by the commands that start it.
+const COMMANDS: [(&str, &[&str]); 13] = [
+    ("claude", &["claude"]),
+    ("codex", &["codex"]),
+    ("droid", &["droid"]),
+    ("grok", &["grok"]),
+    ("copilot", &["copilot"]),
+    ("opencode", &["opencode"]),
+    ("pi", &["pi"]),
+    ("omp", &["omp"]),
+    ("antigravity", &["agy"]),
+    ("qwen", &["qwen"]),
+    ("kimi", &["kimi"]),
+    ("kilo", &["kilo", "kilocode"]),
+    ("vibe", &["vibe"]),
+];
+
+/// The CLIs a new terminal could start: their command is on the user's PATH
+/// as it is now (an install since Track started counts).
+pub fn installed() -> Vec<&'static str> {
+    let env = crate::shells::fresh_env();
+    let get = |k: &str| env.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone());
+    let path = get("PATH").or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).filter(|d| !d.as_os_str().is_empty()).collect();
+    const EXTS: [&str; 4] = [".exe", ".cmd", ".ps1", ".bat"];
+    COMMANDS
+        .iter()
+        .filter(|(_, names)| names.iter().any(|n| dirs.iter().any(|d| EXTS.iter().any(|e| d.join(format!("{n}{e}")).is_file()))))
+        .map(|(tool, _)| *tool)
+        .collect()
 }
 
 #[link(name = "ntdll")]
@@ -147,13 +267,22 @@ mod tests {
     fn knows_clis_by_exe_and_package() {
         assert_eq!(by_exe("droid.exe"), Some("droid"));
         assert_eq!(by_exe("agy.exe"), Some("antigravity"));
+        assert_eq!(by_exe("agent.exe"), Some("grok"));
         assert_eq!(by_exe("pwsh.exe"), None);
-        assert_eq!(
-            by_command_line(r#""C:\Program Files\nodejs\node.exe" "C:\Users\a\AppData\Roaming\npm\node_modules\@mariozechner\pi-coding-agent\dist\cli.js""#),
-            Some("pi")
-        );
-        assert_eq!(by_command_line("node C:/x/node_modules/@google/gemini-cli/dist/index.js"), Some("gemini"));
+        let pi = by_command_line(r#""C:\Program Files\nodejs\node.exe" "C:\Users\a\AppData\Roaming\npm\node_modules\@mariozechner\pi-coding-agent\dist\cli.js""#);
+        assert_eq!(pi, Some(Found { tool: "pi", args: vec![] }));
+        let qwen = by_command_line(r#"node --no-warnings C:/x/node_modules/@qwen-code/qwen-code/cli.js -m qwen3 --yolo"#).unwrap();
+        assert_eq!((qwen.tool, qwen.args), ("qwen", vec!["-m".to_string(), "qwen3".into(), "--yolo".into()]));
+        assert_eq!(by_command_line(r"bun C:\b\node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js").map(|f| f.tool), Some("omp"));
         assert_eq!(by_command_line(r"node C:\x\node_modules\android-tools\cli.js"), None);
+    }
+
+    #[test]
+    fn splits_like_the_c_runtime() {
+        assert_eq!(split_args(r#"claude --model opus "fix the bug""#), ["claude", "--model", "opus", "fix the bug"]);
+        assert_eq!(split_args(r#""C:\Program Files\x.exe"  a"b c"d "#), [r"C:\Program Files\x.exe", "ab cd"]);
+        assert_eq!(split_args(r#"x "a \"q\" b" c:\dir\ "e\\""#), ["x", r#"a "q" b"#, r"c:\dir\", r"e\"]);
+        assert_eq!(split_args(r#"x """#), ["x", ""]);
     }
 
     #[test]

@@ -281,7 +281,7 @@ async function start(e: Entry, consent = false) {
   const fresh = freshTerms.delete(e.id);
   const s = st.settings;
   const resume = s?.resumeChats ? meta.resume : null;
-  const reopen = resume ? resumeLine(resume, s) : null;
+  const reopen = resume ? resumeLine(resume) : null;
   const startup = reopen ?? (fresh ? screen?.command?.trim() || null : null);
   try {
     const res = await api.ptySpawn(

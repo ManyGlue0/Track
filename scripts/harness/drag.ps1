@@ -14,6 +14,7 @@ public static class D {
 "@
 [D]::SetProcessDPIAware() | Out-Null
 $h = (Get-Process track | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path -like "$Repo\*" } | Select-Object -First 1).MainWindowHandle
+. "$PSScriptRoot\guard.ps1" -Handle $h
 $r = New-Object D+RECT
 [D]::GetWindowRect($h, [ref]$r) | Out-Null
 [D]::SetCursorPos($r.L + $X1, $r.T + $Y1) | Out-Null

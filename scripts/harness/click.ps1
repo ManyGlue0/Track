@@ -18,6 +18,7 @@ public static class M {
 $h = (Get-Process track | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path -like "$Repo\*" } | Select-Object -First 1).MainWindowHandle
 [M]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [M]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
 [M]::SetForegroundWindow($h) | Out-Null
+. "$PSScriptRoot\guard.ps1" -Handle $h
 $r = New-Object M+RECT
 [M]::GetWindowRect($h, [ref]$r) | Out-Null
 [M]::SetCursorPos($r.L + $X, $r.T + $Y) | Out-Null

@@ -57,11 +57,16 @@ pub struct Progress {
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSession {
-    /// "claude" | "codex" | "droid" | "gemini" | "opencode" | "pi" | "antigravity"
+    /// The CLI: "claude" | "codex" | "droid" | "grok" | "copilot" | "opencode" |
+    /// "pi" | "omp" | "antigravity" | "qwen" | "kimi" | "kilo" | "vibe" | "gemini"
     pub tool: String,
     /// Empty when only the CLI is known (it never said which chat): reopening
     /// continues its latest chat in the terminal's folder.
     pub id: String,
+    /// What the CLI was started with (`--model opus`…), so the chat reopens
+    /// the same way. The UI keeps the flags that still fit a resumed chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -255,10 +260,16 @@ impl Ptys {
             let found = crate::agents::cli_under(&snap, pid);
             let mut seen = s.cli_seen.lock().unwrap();
             match found {
-                Some(tool) => {
-                    *seen = Some(tool);
-                    if current.as_ref().is_none_or(|c| c.tool != tool) {
-                        self.set_agent_session(&s, Some(AgentSession { tool: tool.into(), id: String::new() }));
+                Some(found) => {
+                    *seen = Some(found.tool);
+                    match current {
+                        Some(c) if c.tool == found.tool => {
+                            // A hook named the chat first: add how it was started.
+                            if c.args != found.args {
+                                self.set_agent_session(&s, Some(AgentSession { args: found.args, ..c }));
+                            }
+                        }
+                        _ => self.set_agent_session(&s, Some(AgentSession { tool: found.tool.into(), id: String::new(), args: found.args })),
                     }
                 }
                 None => {
@@ -694,22 +705,25 @@ impl Ptys {
         let Some(s) = self.get(id) else { return };
         *s.last_hook.lock().unwrap() = Some(Instant::now());
         let field = |names: &[&str]| names.iter().find_map(|n| payload.get(*n).and_then(Value::as_str)).map(str::to_string);
-        // Droid and Gemini CLI report as `<tool>:<event>`; bare names are
-        // Claude Code's (and "codex", Codex's notify).
+        // Droid, Grok Build and Copilot CLI report as `<tool>:<event>`; bare
+        // names are Claude Code's (and "codex", Codex's notify).
         let (tool, event) = match event.split_once(':') {
             Some((tool, event)) => (tool, event),
             None if event == "codex" => ("codex", event),
             None => ("claude", event),
         };
         // Every hook event names its session; Codex's names its thread.
-        if tool == "codex" {
-            if let Some(thread) = field(&["thread-id", "thread_id", "session-id", "session_id", "conversation-id"]) {
-                self.set_agent_session(&s, Some(AgentSession { tool: "codex".into(), id: thread }));
-            }
+        // Flags the CLI was started with (seen in its process) stay.
+        let sid = if tool == "codex" {
+            field(&["thread-id", "thread_id", "session-id", "session_id", "conversation-id"])
         } else if event != "session-end" {
-            if let Some(sid) = field(&["session_id"]).filter(|id| !id.is_empty() && id != "unknown") {
-                self.set_agent_session(&s, Some(AgentSession { tool: tool.into(), id: sid }));
-            }
+            field(&["session_id", "sessionId"]).filter(|id| !id.is_empty() && id != "unknown")
+        } else {
+            None
+        };
+        if let Some(sid) = sid {
+            let args = s.info.lock().unwrap().agent_session.as_ref().filter(|c| c.tool == tool).map(|c| c.args.clone()).unwrap_or_default();
+            self.set_agent_session(&s, Some(AgentSession { tool: tool.into(), id: sid, args }));
         }
         match event {
             "session-end" => {
@@ -762,7 +776,7 @@ impl Ptys {
             }
             "notification" => {
                 let message = payload.get("message").and_then(Value::as_str).unwrap_or("Needs your attention").to_string();
-                match notification_need(field(&["notification_type"]).as_deref(), &message) {
+                match notification_need(field(&["notification_type", "notificationType"]).as_deref(), &message) {
                     Need::You => {
                         s.info.lock().unwrap().agent = None;
                         self.raise(&s, "waiting", message);

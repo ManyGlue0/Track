@@ -1,7 +1,8 @@
-//! Hooks for AI coding CLIs. Claude Code, Droid and Gemini CLI share one hook
-//! format (`hooks.<Event>[].hooks[].command` in their settings.json); Track
-//! adds `track.exe --hook <event>` (or `<tool>:<event>` for Droid and Gemini)
-//! to their session, prompt, notification, tool and stop events.
+//! Hooks for AI coding CLIs. Claude Code and Droid share one hook format
+//! (`hooks.<Event>[].hooks[].command` in their settings.json), where Track adds
+//! `track.exe --hook <event>` (or `<tool>:<event>` for Droid) to their session,
+//! prompt, notification, tool and stop events. Grok Build and Copilot CLI load
+//! every file in a hooks folder, so Track writes its own `track.json` there.
 //! That process (see `run_client`) finds which Track terminal it's in from the
 //! environment the terminal was started with, reports to Track's loopback
 //! listener and exits at once. Outside Track it does nothing.
@@ -19,7 +20,8 @@ use crate::settings::write_atomic;
 /// Claude Code event → the name Track's listener knows it by. SessionStart and
 /// SessionEnd tell Track which chat runs in a terminal, so it can resume it.
 /// PostToolUse says Claude is at work again after you answered a permission
-/// prompt (nothing else does until it stops). Droid uses the same names.
+/// prompt (nothing else does until it stops). Droid and Grok Build use the
+/// same names.
 const CLAUDE_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
     ("UserPromptSubmit", "prompt"),
@@ -29,7 +31,7 @@ const CLAUDE_EVENTS: &[(&str, &str)] = &[
     ("SessionEnd", "session-end"),
 ];
 
-/// Gemini CLI's names for the same moments.
+/// Gemini CLI's names for the same moments (only to take an old hook out).
 const GEMINI_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
     ("BeforeAgent", "prompt"),
@@ -39,25 +41,63 @@ const GEMINI_EVENTS: &[(&str, &str)] = &[
     ("SessionEnd", "session-end"),
 ];
 
-/// A CLI whose settings.json takes Track's hook.
+/// Copilot CLI's names (camelCase ones send camelCase fields: `sessionId`).
+const COPILOT_EVENTS: &[(&str, &str)] = &[
+    ("sessionStart", "session-start"),
+    ("userPromptSubmitted", "prompt"),
+    ("notification", "notification"),
+    ("postToolUse", "tool-done"),
+    ("agentStop", "stop"),
+    ("sessionEnd", "session-end"),
+];
+
+#[derive(PartialEq)]
+enum Format {
+    /// Entries merged into the CLI's settings.json, next to the user's own.
+    Settings,
+    /// Track's own `hooks/track.json` in Grok Build's folder (Claude's format,
+    /// with the program and its arguments apart, so no shell runs it).
+    GrokFile,
+    /// Track's own `hooks/track.json` in Copilot CLI's folder.
+    CopilotFile,
+}
+
+/// A CLI that takes Track's hook.
 pub struct Agent {
-    /// "claude" | "droid" | "gemini": the `tool` of the chats it reports.
+    /// "claude" | "droid" | "grok" | "copilot": the `tool` of the chats it reports.
     pub id: &'static str,
     /// As people know it, for messages.
     pub name: &'static str,
     events: &'static [(&'static str, &'static str)],
-    /// In the CLI's unit: seconds for Claude Code and Droid, ms for Gemini.
+    /// Seconds (Gemini CLI's were in ms).
     timeout: u64,
+    format: Format,
 }
 
-pub const AGENTS: [Agent; 3] = [
-    Agent { id: "claude", name: "Claude Code", events: CLAUDE_EVENTS, timeout: 5 },
-    Agent { id: "droid", name: "Droid", events: CLAUDE_EVENTS, timeout: 5 },
-    Agent { id: "gemini", name: "Gemini CLI", events: GEMINI_EVENTS, timeout: 5000 },
+pub const AGENTS: [Agent; 4] = [
+    Agent { id: "claude", name: "Claude Code", events: CLAUDE_EVENTS, timeout: 5, format: Format::Settings },
+    Agent { id: "droid", name: "Droid", events: CLAUDE_EVENTS, timeout: 5, format: Format::Settings },
+    Agent { id: "grok", name: "Grok Build", events: CLAUDE_EVENTS, timeout: 5, format: Format::GrokFile },
+    Agent { id: "copilot", name: "Copilot CLI", events: COPILOT_EVENTS, timeout: 5, format: Format::CopilotFile },
 ];
+
+/// Gemini CLI stopped serving most people in June 2026; Track no longer offers
+/// its hook and takes an installed one out.
+const GEMINI: Agent = Agent { id: "gemini", name: "Gemini CLI", events: GEMINI_EVENTS, timeout: 5000, format: Format::Settings };
 
 pub fn agent(id: &str) -> Result<&'static Agent, String> {
     AGENTS.iter().find(|a| a.id == id).ok_or_else(|| format!("Track doesn't know {id}"))
+}
+
+/// The event name Track's listener gets. Grok Build also runs the hooks in
+/// Claude Code's settings.json (and the Cursor CLI's hooks.json): those
+/// reports are Grok's, told apart by the variables Grok gives every hook.
+fn reported_as(event: &str, grok: bool) -> String {
+    if !grok || event.starts_with("grok:") {
+        return event.to_string();
+    }
+    let base = event.split_once(':').map_or(event, |(_, e)| e);
+    format!("grok:{base}")
 }
 
 /// Runs as `track.exe --hook <event> [args…]`. Always exits 0: a hook must never
@@ -84,6 +124,8 @@ pub fn run_client(event: &str, rest: &[String]) -> i32 {
         }
         body = json.into_bytes();
     }
+    let event = reported_as(event, std::env::var_os("GROK_HOOK_EVENT").is_some());
+    let event = event.as_str();
     let term = std::env::var("TRACK_TERM").unwrap_or_default();
     let port = std::env::var("TRACK_PORT").ok().and_then(|p| p.parse::<u16>().ok());
     let (Some(port), false) = (port, term.is_empty()) else { return 0 };
@@ -114,18 +156,48 @@ pub fn run_client(event: &str, rest: &[String]) -> i32 {
     0
 }
 
-fn settings_path(agent: &Agent) -> Option<PathBuf> {
-    if agent.id == "claude" {
-        if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-            return Some(PathBuf::from(dir).join("settings.json"));
-        }
+fn home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(PathBuf::from)
+}
+
+/// The CLI's own folder: where it keeps its settings, whose existence says it
+/// has been set up here.
+fn config_dir(agent: &Agent) -> Option<PathBuf> {
+    let from_env = |var: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from);
+    match agent.id {
+        "claude" => from_env("CLAUDE_CONFIG_DIR").or_else(|| home().map(|h| h.join(".claude"))),
+        "droid" => home().map(|h| h.join(".factory")),
+        "gemini" => home().map(|h| h.join(".gemini")),
+        "grok" => from_env("GROK_HOME").or_else(|| home().map(|h| h.join(".grok"))),
+        "copilot" => from_env("COPILOT_HOME").or_else(|| home().map(|h| h.join(".copilot"))),
+        _ => None,
     }
-    let dir = match agent.id {
-        "droid" => ".factory",
-        "gemini" => ".gemini",
-        _ => ".claude",
-    };
-    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(dir).join("settings.json"))
+}
+
+/// The file Track edits (settings.json) or owns (hooks/track.json).
+fn settings_path(agent: &Agent) -> Option<PathBuf> {
+    let dir = config_dir(agent)?;
+    Some(match agent.format {
+        Format::Settings => dir.join("settings.json"),
+        Format::GrokFile | Format::CopilotFile => dir.join("hooks").join("track.json"),
+    })
+}
+
+/// The whole of Track's own hook file, for the CLIs that load one.
+fn own_file(agent: &Agent) -> Value {
+    let mut hooks = Map::new();
+    for (event, name) in agent.events {
+        let event_arg = format!("{}:{name}", agent.id);
+        let entry = match agent.format {
+            Format::CopilotFile => json!({ "type": "command", "exec": exe_path(), "args": ["--hook", event_arg], "timeoutSec": agent.timeout }),
+            _ => json!({ "hooks": [{ "type": "command", "command": exe_path(), "args": ["--hook", event_arg], "timeout": agent.timeout }] }),
+        };
+        hooks.insert((*event).into(), json!([entry]));
+    }
+    match agent.format {
+        Format::CopilotFile => json!({ "version": 1, "hooks": hooks }),
+        _ => json!({ "hooks": hooks }),
+    }
 }
 
 fn exe_path() -> String {
@@ -191,7 +263,10 @@ fn commands(settings: &Value, event: &str) -> Vec<String> {
 
 pub fn status(agent: &Agent) -> HookStatus {
     let path = settings_path(agent).map(|p| p.display().to_string()).unwrap_or_default();
-    let set_up = settings_path(agent).and_then(|p| p.parent().map(|d| d.is_dir())).unwrap_or(false);
+    let set_up = config_dir(agent).is_some_and(|d| d.is_dir());
+    if agent.format != Format::Settings {
+        return own_file_status(agent, path, set_up);
+    }
     match read_settings(agent) {
         Err(message) => HookStatus { state: "error".into(), path, message: Some(message) },
         Ok((_, settings)) => {
@@ -234,7 +309,29 @@ fn strip(settings: &mut Value, agent: &Agent) {
     }
 }
 
+/// Track's own file: there and as this copy of Track writes it ("on"), there
+/// from another copy ("outdated"), or not there.
+fn own_file_status(agent: &Agent, path: String, set_up: bool) -> HookStatus {
+    let state = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            if serde_json::from_str::<Value>(&text).ok() == Some(own_file(agent)) {
+                "on"
+            } else {
+                "outdated"
+            }
+        }
+        Err(_) if set_up => "off",
+        Err(_) => "missing",
+    };
+    HookStatus { state: state.into(), path, message: None }
+}
+
 pub fn install(agent: &Agent) -> Result<HookStatus, String> {
+    if agent.format != Format::Settings {
+        let path = settings_path(agent).ok_or("Couldn't find your user folder")?;
+        write(&path, &own_file(agent), agent)?;
+        return Ok(status(agent));
+    }
     let (path, mut settings) = read_settings(agent)?;
     if !settings.is_object() {
         return Err(format!("{}'s settings.json isn't an object", agent.name));
@@ -260,6 +357,12 @@ pub fn install(agent: &Agent) -> Result<HookStatus, String> {
 }
 
 pub fn remove(agent: &Agent) -> Result<HookStatus, String> {
+    if agent.format != Format::Settings {
+        if let Some(path) = settings_path(agent).filter(|p| p.exists()) {
+            std::fs::remove_file(&path).map_err(|e| format!("Couldn't remove Track's {} hook: {e}", agent.name))?;
+        }
+        return Ok(status(agent));
+    }
     let (path, mut settings) = read_settings(agent)?;
     strip(&mut settings, agent);
     if path.exists() {
@@ -279,6 +382,11 @@ fn write(path: &PathBuf, settings: &Value, agent: &Agent) -> Result<(), String> 
 /// Track moved (an update, a new install folder) or gained events: point every
 /// installed hook at this copy.
 pub fn refresh_if_installed() {
+    if matches!(status(&GEMINI).state.as_str(), "on" | "outdated") {
+        if let Err(e) = remove(&GEMINI) {
+            eprintln!("hook: couldn't take the Gemini CLI hook out: {e}");
+        }
+    }
     for agent in &AGENTS {
         if status(agent).state == "outdated" {
             if let Err(e) = install(agent) {
@@ -310,19 +418,36 @@ mod tests {
 
     #[test]
     fn installs_and_removes_in_each_cli() {
-        // A throwaway user folder: the real ~/.gemini and ~/.factory stay untouched.
+        // A throwaway user folder: the real ~/.factory, ~/.grok, ~/.copilot
+        // and ~/.gemini stay untouched.
         let home = std::env::temp_dir().join(format!("track-hook-test-{}", std::process::id()));
         std::fs::create_dir_all(home.join(".gemini")).unwrap();
-        std::fs::write(home.join(".gemini").join("settings.json"), r#"{ "general": { "vimMode": true } }"#).unwrap();
+        std::fs::create_dir_all(home.join(".grok")).unwrap();
         std::env::set_var("USERPROFILE", &home);
+        std::env::set_var("GROK_HOME", home.join(".grok"));
+        std::env::set_var("COPILOT_HOME", home.join(".copilot"));
+        std::env::set_var("CLAUDE_CONFIG_DIR", home.join(".claude"));
         for agent in &AGENTS[1..] {
+            assert!(settings_path(agent).unwrap().starts_with(&home));
             assert_eq!(install(agent).unwrap().state, "on", "{}", agent.name);
             let written: Value = serde_json::from_str(&std::fs::read_to_string(settings_path(agent).unwrap()).unwrap()).unwrap();
-            for (event, _) in agent.events {
-                assert_eq!(commands(&written, event).len(), 1, "{} {event}", agent.name);
+            for (event, name) in agent.events {
+                let n = match agent.format {
+                    Format::Settings => commands(&written, event).len(),
+                    _ => written["hooks"][*event].as_array().map_or(0, |a| a.len()),
+                };
+                assert_eq!(n, 1, "{} {event}", agent.name);
+                if agent.format != Format::Settings {
+                    assert!(written.to_string().contains(&format!("{}:{name}", agent.id)));
+                }
             }
             assert_eq!(remove(agent).unwrap().state, "off", "{}", agent.name);
+            assert!(!settings_path(agent).unwrap().exists() || agent.format == Format::Settings);
         }
+        // An old Gemini CLI hook comes out; the user's own settings stay.
+        std::fs::write(home.join(".gemini").join("settings.json"), r#"{ "general": { "vimMode": true } }"#).unwrap();
+        install(&GEMINI).unwrap();
+        refresh_if_installed();
         let gemini: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".gemini").join("settings.json")).unwrap()).unwrap();
         assert_eq!(gemini, json!({ "general": { "vimMode": true } }));
         let _ = std::fs::remove_dir_all(&home);
@@ -332,11 +457,18 @@ mod tests {
     fn commands_say_whose_they_are() {
         assert!(command_for(&AGENTS[0], "stop").ends_with("\" --hook stop"));
         assert!(command_for(&AGENTS[1], "stop").ends_with("\" --hook droid:stop"));
-        assert!(command_for(&AGENTS[2], "prompt").ends_with("\" --hook gemini:prompt"));
         assert!(is_ours(r#""C:/T/track.exe" --hook gemini:prompt"#));
     }
-}
 
+    #[test]
+    fn grok_reports_through_other_clis_hooks_as_grok() {
+        assert_eq!(reported_as("stop", true), "grok:stop");
+        assert_eq!(reported_as("droid:prompt", true), "grok:prompt");
+        assert_eq!(reported_as("grok:stop", true), "grok:stop");
+        assert_eq!(reported_as("stop", false), "stop");
+        assert_eq!(reported_as("codex", false), "codex");
+    }
+}
 // ---- Codex -----------------------------------------------------------------------
 
 /// Codex's config: `notify` runs one program per finished turn.

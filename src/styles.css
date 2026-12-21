@@ -1126,6 +1126,11 @@ textarea:focus-visible {
   background: var(--surface-strong);
   box-shadow: inset 0 -1px 0 var(--border-strong), 0 0 0 0.5px var(--border-strong);
 }
+.keys-or {
+  align-self: center;
+  font-size: 11px;
+  color: var(--text-3);
+}
 .keys.on-primary kbd {
   color: inherit;
   background: rgba(127, 127, 127, 0.24);
@@ -2044,6 +2049,104 @@ textarea:focus-visible {
   align-items: center;
   gap: 4px;
 }
+.row-status {
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+/* AI agents: one card per CLI, under the Reopen chats row. Cards sit 14px
+   from the card edges (the group card's own padding) and 8px apart. */
+.agent-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+.agent-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-strong);
+}
+.agent-logo {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.agent-logo svg {
+  width: 26px;
+  height: 26px;
+}
+.agent-name {
+  max-width: 100%;
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-action {
+  display: grid;
+  place-items: center;
+  height: 28px;
+}
+.agent-action .btn {
+  height: 28px;
+  padding: 0 14px;
+  font-size: 12.5px;
+}
+.agent-ready {
+  font-size: 12px;
+  color: var(--text-3);
+}
+/* "✓ Installed" turns into "Remove" under the pointer. */
+.agent-installed {
+  display: grid;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--git-ink);
+  background: var(--git-bg);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.agent-installed > span {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: opacity 0.12s ease;
+}
+.agent-remove-label {
+  opacity: 0;
+}
+.agent-installed:hover:not(:disabled) {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.agent-installed:hover:not(:disabled) .agent-installed-label {
+  opacity: 0;
+}
+.agent-installed:hover:not(:disabled) .agent-remove-label {
+  opacity: 1;
+}
+.agent-installed:disabled {
+  opacity: 0.45;
+}
+
 .hook-badge {
   display: inline-flex;
   align-items: center;
@@ -2056,25 +2159,16 @@ textarea:focus-visible {
   color: var(--git-ink);
   background: var(--git-bg);
 }
-.holster-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-3);
-}
-.holster-dot.ok {
-  background: var(--online);
-  box-shadow: 0 0 0 3px rgba(63, 191, 127, 0.17);
-}
-.holster-dot.err {
-  background: var(--danger);
-}
 
+/* Even spacing: rows sit 6px in from the card and 12px (6 + 6) apart. Keycaps
+   sit 7px inside their row on every side (4 + 3 at the right), the label 6px
+   plus its glyph's bearing, so content is 13px from every card edge. */
 .group-card.shortcuts {
-  padding: 6px 8px;
+  padding: 6px;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  column-gap: 14px;
+  /* minmax(0, …): a long label must not widen its column. */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 12px;
 }
 .shortcut-group {
   display: contents;
@@ -2105,7 +2199,7 @@ textarea:focus-visible {
   justify-content: flex-end;
   min-width: 70px;
   height: 26px;
-  padding: 0 5px;
+  padding: 0 3px;
   border-radius: 7px;
   font-size: 12px;
 }
@@ -2117,10 +2211,6 @@ textarea:focus-visible {
   color: var(--accent);
   font-weight: 600;
   box-shadow: inset 0 0 0 1.5px var(--focus);
-}
-.shortcut-row.fixed .shortcut-label::after {
-  content: " (Ctrl+Alt+9 is the last one)";
-  color: var(--text-3);
 }
 
 /* ---- Folder picker -------------------------------------------------------- */
@@ -2647,24 +2737,6 @@ body.carrying * {
 
 /* ---- Command templates ------------------------------------------------------- */
 
-.command-input {
-  width: 230px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--surface-strong);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  transition: box-shadow 0.15s ease, border-color 0.15s ease;
-}
-.command-input:focus {
-  border-color: transparent;
-  box-shadow: 0 0 0 2px var(--focus);
-}
-.command-input.invalid {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 45%, transparent);
-}
 
 .cell-admin {
   flex: none;

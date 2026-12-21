@@ -35,17 +35,14 @@ pub struct Settings {
     pub shell_integration: bool,
     pub sounds: bool,
     pub volume: f64,
-    /// Notifications in Holster while Track is in the background.
-    pub holster_notify: bool,
-    /// Holster's tab glows (when notifications are off or Track is muted there).
-    pub holster_glow: bool,
-    /// Reopen AI chats (Claude Code, Codex) when Track reopens their terminals.
+    /// How Holster tells you a terminal needs you while Track is in the
+    /// background: "off" | "glow" (its tab lights up) | "card" (a notification
+    /// with a button that opens the terminal).
+    pub notify_style: String,
+    /// Reopen AI chats when Track reopens their terminals.
     pub resume_chats: bool,
     /// Terminals reopened with Track show what they printed before.
     pub restore_output: bool,
-    /// What to type to resume a chat; `{id}` is the chat's id.
-    pub claude_resume: String,
-    pub codex_resume: String,
     pub launch_at_startup: bool,
     pub pinned_folders: Vec<String>,
     pub recent_folders: Vec<String>,
@@ -82,12 +79,9 @@ impl Default for Settings {
             shell_integration: true,
             sounds: true,
             volume: 0.7,
-            holster_notify: true,
-            holster_glow: true,
+            notify_style: "card".into(),
             resume_chats: true,
             restore_output: true,
-            claude_resume: "claude --resume {id}".into(),
-            codex_resume: "codex resume {id}".into(),
             launch_at_startup: false,
             pinned_folders: Vec::new(),
             recent_folders: Vec::new(),
@@ -109,7 +103,8 @@ impl Prefs {
         let path = data_dir.join("settings.json");
         let current = std::fs::read_to_string(&path)
             .ok()
-            .and_then(|t| serde_json::from_str::<Settings>(&t).ok())
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| serde_json::from_value::<Settings>(migrate(v)).ok())
             .unwrap_or_default();
         Self { path, current: Mutex::new(current) }
     }
@@ -161,6 +156,26 @@ impl Prefs {
     }
 }
 
+/// Settings saved by older versions, in today's terms. Holster's two
+/// switches (0.2.12 and before) became one notification style.
+fn migrate(mut v: Value) -> Value {
+    if let Some(obj) = v.as_object_mut() {
+        if !obj.contains_key("notifyStyle") {
+            let on = |k: &str| obj.get(k).and_then(Value::as_bool);
+            let style = match (on("holsterNotify"), on("holsterGlow")) {
+                (Some(false), Some(false)) => Some("off"),
+                (Some(false), _) => Some("glow"),
+                (Some(true), _) => Some("card"),
+                _ => None,
+            };
+            if let Some(style) = style {
+                obj.insert("notifyStyle".into(), Value::String(style.into()));
+            }
+        }
+    }
+    v
+}
+
 fn merge(base: &mut Value, patch: Value) {
     match (base, patch) {
         (Value::Object(b), Value::Object(p)) => {
@@ -194,4 +209,19 @@ pub fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
         return Ok(());
     }
     write_atomic(path, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holster_switches_become_a_style() {
+        let style = |v: Value| serde_json::from_value::<Settings>(migrate(v)).unwrap().notify_style;
+        assert_eq!(style(serde_json::json!({ "holsterNotify": true, "holsterGlow": false })), "card");
+        assert_eq!(style(serde_json::json!({ "holsterNotify": false, "holsterGlow": true })), "glow");
+        assert_eq!(style(serde_json::json!({ "holsterNotify": false, "holsterGlow": false })), "off");
+        assert_eq!(style(serde_json::json!({ "notifyStyle": "glow", "holsterNotify": true })), "glow");
+        assert_eq!(style(serde_json::json!({})), "card");
+    }
 }

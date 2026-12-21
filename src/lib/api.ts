@@ -25,18 +25,18 @@ export interface Settings {
   shellIntegration: boolean;
   sounds: boolean;
   volume: number;
-  holsterNotify: boolean;
-  holsterGlow: boolean;
+  notifyStyle: NotifyStyle;
   resumeChats: boolean;
   restoreOutput: boolean;
-  claudeResume: string;
-  codexResume: string;
   launchAtStartup: boolean;
   pinnedFolders: string[];
   recentFolders: string[];
   shortcuts: Record<string, string>;
   window: WindowBounds | null;
 }
+
+/** How Holster tells you a terminal needs you while Track is in the background. */
+export type NotifyStyle = "off" | "glow" | "card";
 
 export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
 
@@ -54,16 +54,33 @@ export interface Attention {
 }
 
 /** AI coding CLIs whose chats Track can reopen. */
-export const AGENT_TOOLS = ["claude", "codex", "gemini", "antigravity", "droid", "opencode", "pi"] as const;
+export const AGENT_TOOLS = [
+  "claude",
+  "codex",
+  "droid",
+  "grok",
+  "copilot",
+  "opencode",
+  "pi",
+  "omp",
+  "antigravity",
+  "qwen",
+  "kimi",
+  "kilo",
+  "vibe",
+  "gemini",
+] as const;
 export type AgentTool = (typeof AGENT_TOOLS)[number];
 export const isAgentTool = (v: unknown): v is AgentTool => AGENT_TOOLS.includes(v as AgentTool);
 
-/** CLIs whose settings.json takes Track's hook. */
-export type HookAgent = "claude" | "droid" | "gemini";
+/** CLIs that take Track's hook through their settings or hooks folder (Codex has its own). */
+export type HookAgent = "claude" | "droid" | "grok" | "copilot";
 
 export interface AgentSession {
   tool: AgentTool;
   id: string;
+  /** The arguments the CLI was started with. */
+  args?: string[];
 }
 
 export interface TermInfo {
@@ -198,6 +215,7 @@ export const api = {
   hookStatus: (agent: HookAgent) => invoke<HookStatus>("hook_status", { agent }),
   hookInstall: (agent: HookAgent) => invoke<HookStatus>("hook_install", { agent }),
   hookRemove: (agent: HookAgent) => invoke<HookStatus>("hook_remove", { agent }),
+  agentsInstalled: () => invoke<AgentTool[]>("agents_installed"),
   codexStatus: () => invoke<CodexStatus>("codex_status"),
   codexInstall: () => invoke<CodexStatus>("codex_install"),
   codexRemove: () => invoke<CodexStatus>("codex_remove"),

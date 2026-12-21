@@ -106,7 +106,11 @@ function sanitizeTerm(id: string, t: Partial<TermMeta>): TermMeta {
     fontSize: typeof t.fontSize === "number" ? Math.max(8, Math.min(32, t.fontSize)) : null,
     resume:
       t.resume && typeof t.resume === "object" && typeof t.resume.id === "string" && isAgentTool(t.resume.tool)
-        ? { tool: t.resume.tool, id: t.resume.id }
+        ? {
+            tool: t.resume.tool,
+            id: t.resume.id,
+            ...(Array.isArray(t.resume.args) && t.resume.args.every((a: unknown) => typeof a === "string") ? { args: t.resume.args } : {}),
+          }
         : null,
     ...(t.admin === true ? { admin: true } : {}),
   };

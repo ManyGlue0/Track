@@ -3,12 +3,13 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Check, ChevronDown, Download, Minus, Plus, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AGENTS } from "../lib/agents";
-import { api, on, type CodexStatus, type HookAgent, type HolsterStatus, type HookStatus, type MenuStatus, type Settings as SettingsT } from "../lib/api";
+import { api, on, type AgentTool, type HookAgent, type HolsterStatus, type MenuStatus, type Settings as SettingsT } from "../lib/api";
 import { spring } from "../lib/motion";
 import { ACTIONS, accelerator, shortcutFor, type ActionId } from "../lib/shortcuts";
 import { playSound } from "../lib/sounds";
 import { useEscape, useStore } from "../lib/store";
 import { fontStack } from "../lib/themes";
+import { AgentCard, type HookState } from "./AgentCard";
 import { FontPicker } from "./FontPicker";
 import { ShellGlyph } from "./TitleBar";
 import { Button, IconButton, Keys, MenuItem, Modal, Popover, Segmented, Slider, Toggle, anchorFrom, type Anchor } from "./ui";
@@ -61,7 +62,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
           <Row label="Font" hint={<span className="font-sample" style={{ fontFamily: fontStack(s.fontFamily) }}>{"fn main() { 0O 1lI |> => != }"}</span>}>
             <FontPicker value={s.fontFamily} onChange={(fontFamily) => void update({ fontFamily })} />
           </Row>
-          <Row label="Text size" hint="Ctrl+= and Ctrl+- change it from anywhere">
+          <Row label="Text size">
             <Stepper value={s.fontSize} min={9} max={24} onChange={(fontSize) => void update({ fontSize })} />
           </Row>
           <Row label="Line spacing">
@@ -91,7 +92,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
           <Row label="Blinking cursor">
             <Toggle label="Blinking cursor" on={s.cursorBlink} onChange={(cursorBlink) => void update({ cursorBlink })} />
           </Row>
-          <Row label="GPU text rendering" hint="Faster for terminals that print a flood of output; text looks a little heavier">
+          <Row label="GPU text rendering">
             <Toggle label="GPU text rendering" on={s.gpuRendering} onChange={(gpuRendering) => void update({ gpuRendering })} />
           </Row>
         </Group>
@@ -100,10 +101,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
           <Row label="Default shell">
             <ShellSelect value={s.defaultShell} onChange={(defaultShell) => void update({ defaultShell })} />
           </Row>
-          <Row
-            label="Focusing a terminal"
-            hint={s.focusMode === "popout" ? "The one you click pops out bigger, the rest wait behind" : "Click any terminal to type in it; cells keep their size"}
-          >
+          <Row label="Focusing a terminal">
             <Segmented
               id="focus"
               value={s.focusMode}
@@ -117,7 +115,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
           <Row label="Copy on select">
             <Toggle label="Copy on select" on={s.copyOnSelect} onChange={(copyOnSelect) => void update({ copyOnSelect })} />
           </Row>
-          <Row label="Right-click pastes" hint="Otherwise right-click opens the terminal's menu. Apps that use the mouse, like Claude Code, get the right-click themselves; Shift+right-click is always Track's">
+          <Row label="Right-click pastes">
             <Toggle label="Right-click pastes" on={s.rightClickPaste} onChange={(rightClickPaste) => void update({ rightClickPaste })} />
           </Row>
           <Row label="Scrollback">
@@ -132,22 +130,19 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
               onChange={(v) => void update({ scrollback: Number(v) })}
             />
           </Row>
-          <Row
-            label="Restore output after restart"
-            hint="Terminals reopened with Track show what they printed before, colors and all, with the new shell right below. Saved in Track's data folder, so anything printed (secrets too) is kept on disk"
-          >
+          <Row label="Restore output after restart" hint="Saved on disk, secrets too">
             <span className="row-with-tag">
               <span className="beta-tag">Beta</span>
               <Toggle label="Restore output after restart" on={s.restoreOutput} onChange={(restoreOutput) => void update({ restoreOutput })} />
             </span>
           </Row>
-          <Row label="Follow folders" hint="pwsh, cmd and Git Bash report where they are, so headers show it and terminals reopen there">
+          <Row label="Follow folders">
             <Toggle label="Follow folders" on={s.shellIntegration} onChange={(shellIntegration) => void update({ shellIntegration })} />
           </Row>
         </Group>
 
         <Group title="When a terminal needs you">
-          <Row label="Sounds" hint="Each screen picks its own sound">
+          <Row label="Sounds">
             <Toggle label="Sounds" on={s.sounds} onChange={(sounds) => void update({ sounds })} />
           </Row>
           <Row label="Volume">
@@ -164,37 +159,26 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
               <span className="volume-value">{Math.round(s.volume * 100)}%</span>
             </div>
           </Row>
-          <Row label="Notify in Holster" hint="While Track is in the background, Holster shows what happened, with a button that opens the terminal">
-            <Toggle label="Notify in Holster" on={s.holsterNotify} onChange={(holsterNotify) => void update({ holsterNotify })} />
-          </Row>
-          <Row label="Glow in Holster" hint={s.holsterNotify ? "Holster's tab lights up for a bell, or when Track is muted in Holster" : "Holster's tab lights up while Track is in the background"}>
-            <Toggle label="Glow in Holster" on={s.holsterGlow} onChange={(holsterGlow) => void update({ holsterGlow })} />
+          <Row label="Notification style">
+            <Segmented
+              id="notify"
+              value={s.notifyStyle}
+              options={[
+                { value: "off", label: "Off" },
+                { value: "glow", label: "Glow" },
+                { value: "card", label: "Card" },
+              ]}
+              onChange={(notifyStyle) => void update({ notifyStyle })}
+            />
           </Row>
         </Group>
 
-        <Group title="AI agents">
-          <HookRow agent="claude" />
-          <CodexRow />
-          <HookRow agent="droid" />
-          <HookRow agent="gemini" />
-          <Row
-            label="Reopen chats"
-            hint="When Track reopens, a terminal that was in an AI chat picks it up: the exact chat for the CLIs above, the latest chat in that folder for OpenCode, Pi and Antigravity CLI"
-          >
-            <Toggle label="Reopen chats" on={s.resumeChats} onChange={(resumeChats) => void update({ resumeChats })} />
-          </Row>
-          {s.resumeChats && (
-            <>
-              <CommandRow label="Claude Code resumes with" value={s.claudeResume} fallback="claude --resume {id}" onSave={(claudeResume) => void update({ claudeResume })} />
-              <CommandRow label="Codex resumes with" value={s.codexResume} fallback="codex resume {id}" onSave={(codexResume) => void update({ codexResume })} />
-            </>
-          )}
-        </Group>
+        <AgentsGroup settings={s} />
 
         <ShortcutsGroup settings={s} />
 
         <Group title="General">
-          <Row label="Start with Windows" hint="Track waits in the tray until you need it">
+          <Row label="Start with Windows">
             <Toggle label="Start with Windows" on={s.launchAtStartup} onChange={(launchAtStartup) => void update({ launchAtStartup })} />
           </Row>
           <ExplorerRow />
@@ -264,9 +248,7 @@ function UpdatesGroup({ version }: { version: string }) {
       "Installing. Track restarts by itself"
     ) : state.step === "error" ? (
       <span className="row-hint-error">{state.message}</span>
-    ) : (
-      "Looks for a newer version on GitHub"
-    );
+    ) : null;
 
   return (
     <Group title="Updates">
@@ -356,55 +338,6 @@ function ShellSelect({ value, onChange }: { value: string; onChange: (id: string
   );
 }
 
-/** Installs Track's hook into a CLI that has Claude Code-style hooks. */
-function HookRow({ agent }: { agent: HookAgent }) {
-  const name = AGENTS[agent].name;
-  const [st, setSt] = useState<HookStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    api.hookStatus(agent).then(setSt);
-  }, [agent]);
-  const act = async (f: () => Promise<HookStatus>) => {
-    setBusy(true);
-    try {
-      setSt(await f());
-    } catch (e) {
-      useStore.getState().toast(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const on = st?.state === "on";
-  const hint =
-    st?.state === "error"
-      ? st.message ?? `Couldn't read ${name}'s settings`
-      : on
-        ? `${name} tells Track when it's working, waiting for you or done, and which chat is open`
-        : st?.state === "outdated"
-          ? "Installed for another copy of Track. Reinstall to point it here."
-          : st?.state === "missing" && agent !== "claude"
-            ? `${name} doesn't look set up on this PC yet (no ${st.path.replace(/[\\/][^\\/]+$/, "")})`
-            : `Adds a small hook to ${name}: Track then knows when it waits for you, and reopens the exact chat`;
-  return (
-    <Row label={name} hint={hint}>
-      {on ? (
-        <div className="hook-on">
-          <span className="hook-badge">
-            <Check size={12} strokeWidth={2.6} /> Connected
-          </span>
-          <Button variant="ghost" disabled={busy} onClick={() => void act(() => api.hookRemove(agent))}>
-            Remove
-          </Button>
-        </div>
-      ) : (
-        <Button variant="default" disabled={busy || st?.state === "error"} onClick={() => void act(() => api.hookInstall(agent))}>
-          {st?.state === "outdated" ? "Reinstall hook" : "Install hook"}
-        </Button>
-      )}
-    </Row>
-  );
-}
-
 function ExplorerRow() {
   const [st, setSt] = useState<MenuStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -422,15 +355,8 @@ function ExplorerRow() {
     }
   };
   const on = st?.state === "on";
-  const hint =
-    st?.message ??
-    (on
-      ? "Right-click a folder, or inside one, and it's right at the top of the menu"
-      : st?.state === "outdated"
-        ? "Set up for another copy of Track. Add it again to point it here."
-        : "Adds “Open in Track” to the top of the Explorer right-click menu");
   return (
-    <Row label="Open in Track, in Explorer" hint={st ? hint : "Checking…"}>
+    <Row label="Open in Track, in Explorer" hint={st?.message ?? undefined}>
       {on ? (
         <div className="hook-on">
           <span className="hook-badge">
@@ -449,103 +375,80 @@ function ExplorerRow() {
   );
 }
 
-function CodexRow() {
-  const [st, setSt] = useState<CodexStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    api.codexStatus().then(setSt);
-  }, []);
-  if (!st || st.state === "missing") return null;
-  const act = async (f: () => Promise<CodexStatus>) => {
-    setBusy(true);
-    try {
-      setSt(await f());
-    } catch (e) {
-      useStore.getState().toast(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const on = st.state === "on";
-  const passAlong = st.chained ? ` It keeps passing every notification on to ${st.chained}.` : "";
-  const hint =
-    st.state === "error"
-      ? (st.message ?? "Couldn't read Codex's config")
-      : on
-        ? `Codex tells Track when a turn is done, and which chat is open.${passAlong}`
-        : st.state === "outdated"
-          ? "Set up for another copy of Track. Connect again to point it here."
-          : `Joins Codex's notifications so Track knows when it's done and can reopen its chats.${passAlong}`;
-  return (
-    <Row label="Codex" hint={hint}>
-      {on ? (
-        <div className="hook-on">
-          <span className="hook-badge">
-            <Check size={12} strokeWidth={2.6} /> Connected
-          </span>
-          <Button variant="ghost" disabled={busy} onClick={() => void act(api.codexRemove)}>
-            Remove
-          </Button>
-        </div>
-      ) : (
-        <Button variant="default" disabled={busy || st.state === "error"} onClick={() => void act(api.codexInstall)}>
-          {st.state === "outdated" ? "Connect again" : "Connect"}
-        </Button>
-      )}
-    </Row>
-  );
-}
-
-/** A command template, saved when you leave the field. `{id}` is the chat. */
-function CommandRow({ label, value, fallback, onSave }: { label: string; value: string; fallback: string; onSave: (v: string) => void }) {
-  const [text, setText] = useState(value);
-  useEffect(() => setText(value), [value]);
-  const valid = text.includes("{id}");
-  const commit = () => {
-    const v = text.trim() || fallback;
-    if (!v.includes("{id}")) return;
-    if (v !== value) onSave(v);
-    setText(v);
-  };
-  return (
-    <Row label={label} hint={valid ? "{id} is the chat's id. Add your usual flags if you like." : "Keep {id} in it: that's where the chat's id goes"}>
-      <input
-        className={`command-input ${valid ? "" : "invalid"}`}
-        value={text}
-        spellCheck={false}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-          if (e.key === "Escape") {
-            e.stopPropagation();
-            setText(value);
-          }
-        }}
-      />
-    </Row>
-  );
-}
-
 function HolsterRow() {
   const [st, setSt] = useState<HolsterStatus | null>(null);
   useEffect(() => {
     api.holsterStatus().then(setSt);
   }, []);
   if (!st) return null;
-  const text = !st.installed
-    ? "Holster isn't installed on this PC"
-    : st.error
-      ? st.error
-      : st.registered
-        ? st.warnings.length
-          ? st.warnings.join(" · ")
-          : "Track has its tile in the dock"
-        : "Registering…";
+  const problem = st.error ?? (st.warnings.length ? st.warnings.join(" · ") : null);
   return (
-    <Row label="Holster" hint={text}>
-      <span className={`holster-dot ${st.installed && st.registered && !st.error ? "ok" : st.error ? "err" : ""}`} />
+    <Row label="Holster" hint={problem ? <span className="row-hint-error">{problem}</span> : undefined}>
+      {!st.installed ? (
+        <span className="row-status">Not installed</span>
+      ) : st.registered && !st.error ? (
+        <span className="hook-badge">
+          <Check size={12} strokeWidth={2.6} /> In the dock
+        </span>
+      ) : (
+        <span className="row-status">{st.error ? "Not in the dock" : "Registering…"}</span>
+      )}
     </Row>
+  );
+}
+
+/** The CLIs that get a card: the ones installed here, plus any still holding Track's hook. */
+const CARD_TOOLS: AgentTool[] = ["claude", "codex", "droid", "grok", "copilot", "opencode", "pi", "omp", "antigravity", "qwen", "kimi", "kilo", "vibe"];
+
+function AgentsGroup({ settings: s }: { settings: SettingsT }) {
+  const update = useStore((st) => st.updateSettings);
+  const [installed, setInstalled] = useState<AgentTool[] | null>(null);
+  const [hooks, setHooks] = useState<Partial<Record<AgentTool, HookState>>>({});
+  const [busy, setBusy] = useState<AgentTool | null>(null);
+  const status = (tool: AgentTool): Promise<HookState> => (tool === "codex" ? api.codexStatus() : api.hookStatus(tool as HookAgent));
+  useEffect(() => {
+    api.agentsInstalled().then(setInstalled);
+    for (const tool of CARD_TOOLS) {
+      if (AGENTS[tool].hook) void status(tool).then((h) => setHooks((all) => ({ ...all, [tool]: h })));
+    }
+  }, []);
+  const act = async (tool: AgentTool, install: boolean) => {
+    setBusy(tool);
+    try {
+      const h: HookState =
+        tool === "codex"
+          ? await (install ? api.codexInstall() : api.codexRemove())
+          : await (install ? api.hookInstall(tool as HookAgent) : api.hookRemove(tool as HookAgent));
+      setHooks((all) => ({ ...all, [tool]: h }));
+    } catch (e) {
+      useStore.getState().toast(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const cards = installed
+    ? CARD_TOOLS.filter((t) => installed.includes(t) || hooks[t]?.state === "on" || hooks[t]?.state === "outdated")
+    : [];
+  return (
+    <Group title="AI agents">
+      <Row label="Reopen chats">
+        <Toggle label="Reopen chats" on={s.resumeChats} onChange={(resumeChats) => void update({ resumeChats })} />
+      </Row>
+      {cards.length > 0 && (
+        <div className="agent-grid">
+          {cards.map((tool) => (
+            <AgentCard
+              key={tool}
+              tool={tool}
+              hook={AGENTS[tool].hook ? (hooks[tool] ?? null) : undefined}
+              busy={busy === tool}
+              onInstall={() => void act(tool, true)}
+              onRemove={() => void act(tool, false)}
+            />
+          ))}
+        </div>
+      )}
+    </Group>
   );
 }
 
@@ -632,10 +535,16 @@ function ShortcutsGroup({ settings }: { settings: SettingsT }) {
             })}
           </div>
         ))}
-        <div className="shortcut-row fixed">
-          <span className="shortcut-label">Go to screen 1–9</span>
+        <div className="shortcut-row fixed" title="Ctrl+Alt+9 is always the last screen">
+          <span className="shortcut-label">Go to screen</span>
           <span className="shortcut-keys static">
-            <Keys combo="Ctrl+Alt+1" />
+            <span className="keys">
+              <kbd>Ctrl</kbd>
+              <kbd>Alt</kbd>
+              <kbd>1</kbd>
+              <span className="keys-or">/</span>
+              <kbd>9</kbd>
+            </span>
           </span>
         </div>
       </div>

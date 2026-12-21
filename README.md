@@ -36,8 +36,8 @@ Track is for the days when you have a dev server, a build, a couple of AI agents
 - **Screens are tabs.** Each has a name, a pastel color (or one you pick yourself), a folder its terminals start in, a notification sound and, if you want, a command every new terminal there runs first (`claude`, `npm run dev`…).
 - **1 to 16 terminals per screen**, in a grid that always fits: no holes, no overlapping, and a spring when terminals come and go.
 - **Real shells.** PowerShell 7, Windows PowerShell, cmd, Git Bash and WSL, detected at start. Right-click a shell in the **+ Terminal** menu to run it as administrator.
-- **Knows when you're needed.** Bells, OSC 9 / 777 notifications and the Claude Code, Droid and Gemini CLI hooks ring the terminal, put a bell on its tab and play the screen's sound. A spinner on the tab shows an agent at work.
-- **Shells outlive the window.** Closing Track hides it to the tray; only Quit ends the shells. After a restart, screens and terminals come back in their folders, showing what they printed before, and AI chats (Claude Code, Codex, Droid, Gemini CLI, OpenCode, Pi, Antigravity CLI) pick up where they were.
+- **Knows when you're needed.** Bells, OSC 9 / 777 notifications and the Claude Code, Codex, Droid, Grok Build and Copilot CLI hooks ring the terminal, put a bell on its tab and play the screen's sound. A spinner on the tab shows an agent at work.
+- **Shells outlive the window.** Closing Track hides it to the tray; only Quit ends the shells. After a restart, screens and terminals come back in their folders, showing what they printed before, and AI chats (Claude Code, Codex, Droid, Grok Build, Copilot CLI, OpenCode, Pi, Oh My Pi, Antigravity CLI, Qwen Code, Kimi Code, Kilo Code, Mistral Vibe) pick up where they were, with the flags you started them with.
 - **Archive screens** you'll need again later: they leave the tab bar and come back, terminals and chats included, with one click.
 - **Carry terminals around.** Drag a terminal by its header to reorder the grid, or drop it on another screen's tab to move it there.
 - **"Open in Track" in Explorer**, at the top of the Windows 11 right-click menu for folders.
@@ -126,25 +126,41 @@ Every shortcut except the screen numbers can be changed in Settings.
 <img align="right" width="380" src="docs/images/settings-dark.png#gh-dark-mode-only" alt="Track's settings: theme, font, text size, line spacing, cursor, default shell, focus mode">
 <img align="right" width="380" src="docs/images/settings-light.png#gh-light-mode-only" alt="Track's settings: theme, font, text size, line spacing, cursor, default shell, focus mode">
 
-**Claude Code.** Settings → AI agents → Claude Code → **Install hook** adds hooks to `~/.claude/settings.json` that run `track.exe --hook <event>`. Inside a Track terminal they tell Track when Claude is working, when it's waiting for you and which chat is open; anywhere else they exit silently. Only notifications that block on you (a permission prompt, a question) ring the terminal; Claude's idle reminders don't. Your other hooks are left alone, and **Remove** takes out only Track's.
+Settings → AI agents shows a card for each AI CLI installed on your PC.
 
-**Droid and Gemini CLI.** Their hooks work like Claude Code's, so the same **Install hook** adds Track to `~/.factory/settings.json` (Droid) or `~/.gemini/settings.json` (Gemini CLI): the terminal knows when the agent works, waits for permission or is done, and which chat is open.
+**Install** on a card adds Track's hook to that CLI. Inside a Track terminal the hook tells Track when the agent is working, when it's waiting for you (a permission prompt, a question) and which chat is open; anywhere else it exits silently. Hover **Installed** to remove it. Track only ever touches its own entries:
 
-**Codex.** Settings → AI agents → Codex → **Connect** adds Track to Codex's `notify` setting in `~/.codex/config.toml`, keeping any notify program you already had (Track calls it after itself).
+| CLI | Where the hook goes |
+|---|---|
+| Claude Code | `~/.claude/settings.json` (your other hooks stay) |
+| Codex | the `notify` setting in `~/.codex/config.toml`, keeping any notify program you had (Track calls it after itself) |
+| Droid | `~/.factory/settings.json` |
+| Grok Build | its own file, `~/.grok/hooks/track.json` |
+| Copilot CLI | its own file, `~/.copilot/hooks/track.json` |
 
-**Reopen chats.** When Track restarts, a terminal that was in an AI chat types the command that picks it up at its first prompt:
+Grok Build (which the Cursor CLI became) also runs Claude Code's hooks, so with the Claude Code hook installed, Grok chats are already known as Grok's.
+
+**Reopen chats.** When Track restarts, a terminal that was in an AI chat types the command that picks it up at its first prompt, followed by the flags the CLI was started with (`--model`, permission modes…). Flags that start or pick another chat, and prompts, are left out.
 
 | CLI | The exact chat (hook installed) | Otherwise, the latest chat in that folder |
 |---|---|---|
 | Claude Code | `claude --resume <id>` | `claude --continue` |
 | Codex | `codex resume <id>` | `codex resume --last` |
 | Droid | `droid -r <id>` | `droid -r` |
-| Gemini CLI | `gemini -r <id>` | `gemini -r latest` |
+| Grok Build | `grok --resume <id>` | `grok -c` |
+| Copilot CLI | `copilot --resume=<id>` | `copilot --continue` |
 | OpenCode | | `opencode -c` |
 | Pi | | `pi -c` |
+| Oh My Pi | | `omp -c` |
 | Antigravity CLI | | `agy -c` |
+| Qwen Code | | `qwen --continue` |
+| Kimi Code | | `kimi --continue` |
+| Kilo Code | | `kilo -c` |
+| Mistral Vibe | | `vibe --continue` |
 
-Track notices which CLI runs in each terminal from its processes, so the right-hand column works with no setup at all; a hook makes it the exact chat. Claude Code's and Codex's commands can be changed in Settings. A chat you end yourself is forgotten.
+Track notices which CLI runs in each terminal from its processes, so the right-hand column works with no setup at all; a hook makes it the exact chat. A chat you end yourself is forgotten.
+
+Gemini CLI stopped serving most accounts in June 2026, so Track no longer offers its hook and takes out one it had installed; an open Gemini chat still reopens with `gemini -r latest`.
 
 <br clear="right">
 
@@ -156,7 +172,7 @@ Windows 11 only shows packaged commands at the top of that menu, so Track ships 
 
 ## Holster
 
-Track is also a [Holster](https://github.com/ManyGlue0/Holster) app. With Holster running, Track gets a tile in the dock with a live preview of what each screen is doing, Holster's tab glows when a terminal needs you, and, while Track is in the background, Holster shows a notification ("Claude needs your permission to use Bash") with a button that opens that terminal. There is nothing to set up: Track adds itself to the dock whenever Holster is running, and Settings → General → Holster shows the connection. All of this is optional: without Holster, Track works the same.
+Track is also a [Holster](https://github.com/ManyGlue0/Holster) app. With Holster running, Track gets a tile in the dock with a live preview of what each screen is doing, and while Track is in the background, a terminal that needs you shows up in Holster as you choose in Settings → Notification style: **Glow** lights up Holster's tab, **Card** shows a notification ("Claude needs your permission to use Bash") with a button that opens that terminal, **Off** shows nothing. There is nothing to set up: Track adds itself to the dock whenever Holster is running, and Settings → General → Holster shows the connection. All of this is optional: without Holster, Track works the same.
 
 ## Your data
 
@@ -175,8 +191,8 @@ src-tauri/src/
   elevated.rs   administrator terminals: the elevated helper and its named-pipe protocol
   scan.rs       a small VT scanner for bells, notifications, titles, folders and progress
   shells.rs     shell detection, a fresh environment per terminal, folder reporting
-  hook.rs       the --hook client and the Claude Code, Droid, Gemini CLI and Codex setup
-  agents.rs     which AI CLI runs in a terminal, from its process tree
+  hook.rs       the --hook client and the Claude Code, Codex, Droid, Grok Build and Copilot CLI setup
+  agents.rs     which AI CLI runs in a terminal (and its flags), from its process tree; which are installed
   holster.rs    Holster manifest, preview, signals and notifications
   explorer.rs   the Explorer menu's sparse package and `track <folder>`
   update.rs     checking for and installing updates from GitHub Releases
@@ -211,6 +227,7 @@ Track stands on these open-source projects, each under its own license:
 - [xterm.js](https://xtermjs.org) (MIT): draws the terminals.
 - [portable-pty](https://github.com/wezterm/wezterm/tree/main/pty), from WezTerm (MIT): runs shells on Windows' ConPTY.
 - [Lucide](https://lucide.dev) (ISC): the icons.
+- [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT): the AI CLI logos in Settings; Droid's and Oh My Pi's come from factory.ai and omp.sh. Each mark belongs to its owner and only identifies the CLI.
 - [Framer Motion](https://motion.dev) (MIT) for animation, [dnd-kit](https://dndkit.com) (MIT) for dragging tabs, [zustand](https://github.com/pmndrs/zustand) (MIT) for state.
 - Reporting the folder from PowerShell follows the OSC 9;9 approach in [Windows Terminal's documentation](https://learn.microsoft.com/windows/terminal/tutorials/new-tab-same-directory).
 

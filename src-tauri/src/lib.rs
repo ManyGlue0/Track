@@ -242,6 +242,7 @@ pub fn run() {
             commands::codex_status,
             commands::codex_install,
             commands::codex_remove,
+            commands::agents_installed,
             commands::note_recent,
             commands::sounds_list,
             commands::sound_import,

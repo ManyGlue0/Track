@@ -211,23 +211,25 @@ pub fn publish(app: &AppHandle) {
 }
 
 /// A terminal raised attention: refresh the preview and, if the window isn't
-/// in front, tell the user through Holster: a notification, or the tab's glow.
+/// in front, tell the user through Holster as they chose: the tab's glow, or
+/// a notification card.
 pub fn on_attention(app: &AppHandle, term: &str, att: &Attention) {
     publish(app);
     if HOLSTER.get().is_none() || crate::window::is_active() {
         return;
     }
     let Some(core) = app.try_state::<Arc<Core>>() else { return };
-    let prefs = core.prefs.get();
-    // A bell is too small a thing for a card.
-    let card = (prefs.holster_notify && att.kind != "bell").then(|| card_for(&core, term, att)).flatten();
-    let Some(card) = card else {
-        if prefs.holster_glow {
+    match core.prefs.get().notify_style.as_str() {
+        "glow" => {
             glow();
+            return;
         }
-        return;
-    };
-    let (term, glow_fallback) = (term.to_string(), prefs.holster_glow);
+        "card" => {}
+        _ => return,
+    }
+    // A bell is too small a thing for a card.
+    let Some(card) = (att.kind != "bell").then(|| card_for(&core, term, att)).flatten() else { return };
+    let term = term.to_string();
     tauri::async_runtime::spawn(async move {
         let sent = match holster_api() {
             Some(api) => match client().post(format!("{api}/apps/{ID}/notify")).json(&card).send().await {
@@ -243,8 +245,6 @@ pub fn on_attention(app: &AppHandle, term: &str, att: &Attention) {
             if let Some(me) = HOLSTER.get() {
                 me.cards.lock().unwrap().insert(term);
             }
-        } else if glow_fallback {
-            glow();
         }
     });
 }

@@ -15,6 +15,7 @@ $h = (Get-Process track | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path 
 # An Alt tap lets this process move the foreground.
 if ($env:TRACK_ALT) { [F]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [F]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero) }
 [F]::SetForegroundWindow($h) | Out-Null
+. "$PSScriptRoot\guard.ps1" -Handle $h
 Start-Sleep -Milliseconds 250
 foreach ($k in $Keys) {
   [System.Windows.Forms.SendKeys]::SendWait($k)

@@ -227,6 +227,12 @@ pub async fn hook_remove(agent: Option<String>) -> Result<HookStatus, String> {
     hook::remove(hook::agent(agent.as_deref().unwrap_or("claude"))?)
 }
 
+/// The AI CLIs installed here (their command is on PATH), by `tool` id.
+#[tauri::command]
+pub async fn agents_installed() -> Vec<&'static str> {
+    crate::agents::installed()
+}
+
 #[tauri::command]
 pub async fn codex_status() -> Result<hook::CodexStatus, String> {
     Ok(hook::codex_status())
