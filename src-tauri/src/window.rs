@@ -124,6 +124,9 @@ pub fn save_bounds(app: &AppHandle) {
 pub fn show(app: &AppHandle) {
     let Some(w) = app.get_webview_window("main") else { return };
     let first = !w.is_visible().unwrap_or(false);
+    if first {
+        save_memory(&w, false);
+    }
     let _ = w.show();
     if w.is_minimized().unwrap_or(false) {
         let _ = w.unminimize();
@@ -149,8 +152,28 @@ pub fn hide(app: &AppHandle) {
     save_bounds(app);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
+        save_memory(&w, true);
     }
     set_focused(app, false);
+}
+
+/// While Track sits in the tray, WebView2 is asked to get by with little
+/// memory. The page isn't unloaded like in other Holster apps: it plays the
+/// sounds, remembers which chat runs where and saves what terminals print, so
+/// it has to keep running.
+fn save_memory(w: &tauri::WebviewWindow, on: bool) {
+    let _ = w.with_webview(move |wv| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        };
+        use windows_core::Interface;
+        let level = if on { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        // An older WebView2 can't: nothing changes.
+        let Ok(core) = wv.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_19>()) else { return };
+        if let Err(e) = core.SetMemoryUsageTargetLevel(level) {
+            eprintln!("window: memory level: {e}");
+        }
+    });
 }
 
 pub fn toggle(app: &AppHandle) {
